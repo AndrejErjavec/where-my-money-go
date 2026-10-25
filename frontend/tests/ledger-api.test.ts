@@ -1,0 +1,160 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import {
+  classifyLedgerImport,
+  ledgerHistory,
+  ledgerCandidates,
+  parseHistory,
+  parseUpload,
+  uploadLedger,
+} from "../src/lib/ledger-api.ts"
+
+const conflict = {
+  imported: {
+    status: "needs_review",
+    import_id: null,
+    row_count: 2,
+    inserted_count: 0,
+    reused_count: 0,
+    already_imported: false,
+    conflicts: [{ row_number: 2, transaction_ids: ["existing"] }],
+  },
+  status: null,
+  classification: null,
+}
+const row = {
+  id: "transaction",
+  account_id: "default",
+  account_number: "TEST-ACCOUNT",
+  transaction_date: "2026-04-24",
+  booking_date: null,
+  direction: "expense",
+  amount: "123456789012345.67",
+  currency: "EUR",
+  namen: "Synthetic purchase",
+  counterparty: null,
+  tag_stale: true,
+  tag: null,
+}
+
+test("history preserves decimal strings and rejects numeric amounts or unknown domain states", () => {
+  const response = { entries: [row], total: 1, limit: 50, offset: 0 }
+  assert.equal(parseHistory(response).entries[0].amount, "123456789012345.67")
+  assert.equal(
+    parseHistory({ ...response, entries: [{ ...row, amount: "-0.29" }] })
+      .entries[0].amount,
+    "-0.29"
+  )
+  assert.throws(() =>
+    parseHistory({ ...response, entries: [{ ...row, amount: 1.25 }] })
+  )
+  assert.throws(() =>
+    parseHistory({ ...response, entries: [{ ...row, direction: "transfer" }] })
+  )
+  assert.throws(() => parseHistory({ ...response, total: -1 }))
+  assert.throws(() =>
+    parseUpload({
+      ...conflict,
+      imported: {
+        ...conflict.imported,
+        conflicts: [{ row_number: "2", transaction_ids: ["existing"] }],
+      },
+    })
+  )
+})
+
+test("duplicate review is returned as data and explicit decisions travel with the retained file", async (t) => {
+  const file = new File(["synthetic CSV"], "synthetic.csv", {
+    type: "text/csv",
+  })
+  let attempts = 0
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    attempts += 1
+    assert.equal(url, "/api/ledger/imports")
+    assert.equal(init.method, "POST")
+    assert.ok(init.body instanceof FormData)
+    const uploaded = init.body.get("file")
+    assert.ok(uploaded instanceof File)
+    assert.equal(uploaded.name, "synthetic.csv")
+    assert.equal(init.headers, undefined) // Browser supplies the multipart boundary.
+    if (attempts === 2) {
+      assert.equal(
+        init.body.get("decisions"),
+        '[{"row_number":2,"transaction_id":null}]'
+      )
+      assert.equal(init.body.get("classify"), "false")
+    }
+    return new Response(JSON.stringify(conflict), { status: 409 })
+  })
+  const result = await uploadLedger(file)
+  assert.equal(result.imported.status, "needs_review")
+  assert.equal(result.imported.conflicts[0].transaction_ids[0], "existing")
+  await uploadLedger(file, {
+    decisions: [{ row_number: 2, transaction_id: null }],
+    classify: false,
+  })
+  assert.equal(attempts, 2)
+})
+
+test("failed saves report server errors and retry uses the stored import ID without uploading again", async (t) => {
+  const requests: { url: string; init?: RequestInit }[] = []
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string, init?: RequestInit) => {
+      requests.push({ url, init })
+      return new Response(JSON.stringify({ detail: "Storage unavailable" }), {
+        status: 503,
+      })
+    }
+  )
+  await assert.rejects(
+    classifyLedgerImport("import/id", { max_batches: 1, classify: false }),
+    /Storage unavailable/
+  )
+  assert.equal(requests[0].url, "/api/ledger/imports/import%2Fid/classify")
+  assert.equal(requests[0].init?.body, '{"max_batches":1,"classify":false}')
+  await assert.rejects(
+    ledgerHistory({
+      date_from: "2026-04-01",
+      limit: 10,
+      offset: 20,
+      direction: "expense",
+    }),
+    /Storage unavailable/
+  )
+  assert.match(
+    requests[1].url,
+    /date_from=2026-04-01&limit=10&offset=20&direction=expense/
+  )
+  assert.equal(requests.length, 2)
+})
+
+test("candidate lookup deduplicates IDs and uses bounded owner-scoped history pages", async (t) => {
+  const requests: URL[] = []
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const parsed = new URL(url, "http://local.invalid")
+    requests.push(parsed)
+    const ids = parsed.searchParams.getAll("transaction_id")
+    return new Response(
+      JSON.stringify({
+        entries: ids.map((id) => ({ ...row, id })),
+        total: ids.length,
+        limit: 100,
+        offset: 0,
+      })
+    )
+  })
+  const ids = Array.from({ length: 101 }, (_, index) => `id-${index}`)
+  const entries = await ledgerCandidates([...ids, ids[0]])
+  assert.equal(entries.length, 101)
+  assert.deepEqual(
+    requests.map((url) => url.searchParams.getAll("transaction_id").length),
+    [100, 1]
+  )
+  assert.equal(requests[0].searchParams.get("limit"), "100")
+  assert.deepEqual(
+    entries.map((entry) => entry.id),
+    ids
+  )
+})

@@ -8,7 +8,14 @@ from decimal import Decimal
 from typing import Any
 
 from app.cache import CategoryCache
-from app.taxonomy import REVIEW_CATEGORY, CategoryDefinition, normalize_categories, taxonomy_fingerprint
+from app.taxonomy import (
+    REVIEW_CATEGORY,
+    CategoryDefinition,
+    normalize_categories,
+    taxonomy_fingerprint,
+)
+
+PROMPT_VERSION = "namen-categories-v1"
 
 
 class CategorizationError(RuntimeError):
@@ -69,11 +76,15 @@ class TokenPrices:
         configured = [os.getenv(name) for name in variable_names]
         if any(value is not None for value in configured):
             if not all(value is not None for value in configured):
-                raise CategorizationError("Configure all four OpenAI token price variables or none of them.")
+                raise CategorizationError(
+                    "Configure all four OpenAI token price variables or none of them."
+                )
             try:
                 return cls(*(Decimal(value) for value in configured if value is not None))
             except Exception as exc:
-                raise CategorizationError("OpenAI token price variables must be decimal numbers.") from exc
+                raise CategorizationError(
+                    "OpenAI token price variables must be decimal numbers."
+                ) from exc
         if model == "gpt-6-luna":
             return cls(Decimal("0.10"), Decimal("0.01"), Decimal("0.125"), Decimal("0.50"))
         return None
@@ -103,10 +114,23 @@ class OpenAICategorizer:
             from openai import OpenAI
 
             client = OpenAI()
-        self.client = client
-        self.model = model or os.getenv("OPENAI_MODEL", "gpt-6-luna")
+        self.client: Any = client
+        self.model = model or os.environ.get("OPENAI_MODEL", "gpt-6-luna")
         self.batch_size = batch_size
         self.cache = cache
+
+    def categorize_batch(
+        self,
+        descriptions: Sequence[str],
+        categories: Sequence[CategoryDefinition],
+        usage: TokenUsage,
+    ) -> dict[str, str]:
+        """Classify one bounded batch without reading or writing the legacy cache."""
+        if not 1 <= len(descriptions) <= 75 or any(not text.strip() for text in descriptions):
+            raise CategorizationError(
+                "A classification batch requires 1–75 non-empty descriptions."
+            )
+        return self._categorize_batch(list(descriptions), normalize_categories(categories), usage)
 
     def categorize(
         self,
@@ -122,7 +146,9 @@ class OpenAICategorizer:
     ) -> CategorizationResult:
         taxonomy = normalize_categories(categories)
         allowed = [category.name for category in taxonomy]
-        unique_descriptions = list(dict.fromkeys(description.strip() for description in descriptions))
+        unique_descriptions = list(
+            dict.fromkeys(description.strip() for description in descriptions)
+        )
         if any(not description for description in unique_descriptions):
             raise CategorizationError("Every transaction must have a non-empty NAMEN value.")
 
@@ -130,7 +156,9 @@ class OpenAICategorizer:
         by_description = (
             self.cache.lookup(unique_descriptions, fingerprint, set(allowed)) if self.cache else {}
         )
-        unseen = [description for description in unique_descriptions if description not in by_description]
+        unseen = [
+            description for description in unique_descriptions if description not in by_description
+        ]
         usage = TokenUsage()
         for start in range(0, len(unseen), self.batch_size):
             batch = unseen[start : start + self.batch_size]
@@ -140,9 +168,7 @@ class OpenAICategorizer:
                 self.cache.store_ai(generated, fingerprint)
         prices = TokenPrices.for_model(self.model)
         estimated_cost = (
-            Decimal("0")
-            if usage.api_calls == 0
-            else prices.estimate(usage) if prices else None
+            Decimal("0") if usage.api_calls == 0 else prices.estimate(usage) if prices else None
         )
         return CategorizationResult(
             categories=[by_description[description.strip()] for description in descriptions],
@@ -206,15 +232,29 @@ class OpenAICategorizer:
                 },
             )
             usage.add_response(response)
+            if getattr(response, "status", "completed") != "completed":
+                raise CategorizationError("The AI response was not completed.")
             payload = json.loads(response.output_text)
         except Exception as exc:
             raise CategorizationError("The AI categorization request failed.") from exc
 
         expected_ids = {str(index) for index in range(len(items))}
-        results = payload.get("items", [])
-        returned_ids = {item.get("id") for item in results}
+        if not isinstance(payload, dict) or set(payload) != {"items"}:
+            raise CategorizationError("The AI response has an invalid structure.")
+        results = payload["items"]
+        if not isinstance(results, list) or any(
+            not isinstance(item, dict)
+            or set(item) != {"id", "category"}
+            or not isinstance(item["id"], str)
+            or not isinstance(item["category"], str)
+            for item in results
+        ):
+            raise CategorizationError("The AI response has invalid category items.")
+        returned_ids = {item["id"] for item in results}
         if returned_ids != expected_ids or len(results) != len(items):
-            raise CategorizationError("The AI response did not contain every transaction exactly once.")
+            raise CategorizationError(
+                "The AI response did not contain every transaction exactly once."
+            )
 
         mapping: dict[str, str] = {}
         for item in results:

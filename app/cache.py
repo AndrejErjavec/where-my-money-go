@@ -5,8 +5,10 @@ import sqlite3
 import unicodedata
 from collections.abc import Mapping, Sequence
 from contextlib import closing
-from pathlib import Path
 from dataclasses import dataclass
+from pathlib import Path
+
+from app.migrations.runner import migrate
 
 
 def description_key(value: str) -> str:
@@ -25,7 +27,7 @@ class CachedCategory:
 
 class CategoryCache:
     def __init__(self, path: str | Path | None = None):
-        configured = path or os.getenv("CACHE_DB_PATH", "data/category_cache.sqlite3")
+        configured = path or os.environ.get("CACHE_DB_PATH", "data/category_cache.sqlite3")
         self.path = Path(configured)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
@@ -37,33 +39,11 @@ class CategoryCache:
 
     def _initialize(self) -> None:
         with closing(self._connect()) as connection:
-            with connection:
-                connection.executescript(
-                    """
-                    CREATE TABLE IF NOT EXISTS confirmed_categories (
-                        description_key TEXT PRIMARY KEY,
-                        namen TEXT NOT NULL,
-                        category TEXT NOT NULL,
-                        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                    );
-                    CREATE TABLE IF NOT EXISTS ai_categories (
-                        taxonomy_hash TEXT NOT NULL,
-                        description_key TEXT NOT NULL,
-                        namen TEXT NOT NULL,
-                        category TEXT NOT NULL,
-                        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                        PRIMARY KEY (taxonomy_hash, description_key)
-                    );
-                    CREATE TABLE IF NOT EXISTS transaction_context (
-                        description_key TEXT NOT NULL,
-                        type TEXT NOT NULL,
-                        recipient TEXT NOT NULL,
-                        PRIMARY KEY (description_key, type, recipient)
-                    );
-                    """
-                )
+            migrate(connection, "cache")
 
-    def lookup(self, descriptions: Sequence[str], taxonomy_hash: str, allowed: set[str]) -> dict[str, str]:
+    def lookup(
+        self, descriptions: Sequence[str], taxonomy_hash: str, allowed: set[str]
+    ) -> dict[str, str]:
         keyed = {description_key(value): value for value in descriptions}
         if not keyed:
             return {}
@@ -97,7 +77,10 @@ class CategoryCache:
         }
 
     def store_ai(self, assignments: Mapping[str, str], taxonomy_hash: str) -> None:
-        rows = [(taxonomy_hash, description_key(namen), namen, category) for namen, category in assignments.items()]
+        rows = [
+            (taxonomy_hash, description_key(namen), namen, category)
+            for namen, category in assignments.items()
+        ]
         if not rows:
             return
         with closing(self._connect()) as connection:
@@ -113,7 +96,10 @@ class CategoryCache:
                 )
 
     def confirm(self, assignments: Mapping[str, str]) -> int:
-        rows = [(description_key(namen), namen.strip(), category.strip()) for namen, category in assignments.items()]
+        rows = [
+            (description_key(namen), namen.strip(), category.strip())
+            for namen, category in assignments.items()
+        ]
         if not rows:
             return 0
         with closing(self._connect()) as connection:
@@ -147,7 +133,9 @@ class CategoryCache:
                     rows,
                 )
 
-    def list_categories(self, taxonomy_hash: str, allowed: set[str], unknown: str) -> list[CachedCategory]:
+    def list_categories(
+        self, taxonomy_hash: str, allowed: set[str], unknown: str
+    ) -> list[CachedCategory]:
         """Return the effective cache state, with human choices taking precedence."""
         with closing(self._connect()) as connection:
             confirmed = connection.execute(
@@ -184,5 +172,9 @@ class CategoryCache:
         )
         return sorted(
             entries,
-            key=lambda entry: (entry.category != unknown, entry.category.casefold(), entry.namen.casefold()),
+            key=lambda entry: (
+                entry.category != unknown,
+                entry.category.casefold(),
+                entry.namen.casefold(),
+            ),
         )

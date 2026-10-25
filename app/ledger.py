@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Mapping, Sequence
+from contextlib import closing
+from pathlib import Path
+from uuid import uuid4
+
+from app.import_rules import (
+    FINGERPRINT_VERSION,
+    NORMALIZATION_VERSION,
+    PARSER_VERSION,
+    ImportResult,
+    PreparedTransaction,
+    plan_import,
+)
+from app.migrations.runner import migrate
+
+LOCAL_OWNER_ID = "local"
+DEFAULT_ACCOUNT_ID = "default"
+
+
+class LedgerStore:
+    """SQLite ledger storage; ingestion and categorization are separate operations.
+
+    The caller supplies the shared database path explicitly. The additive ledger
+    API constructs this store; legacy CSV endpoints retain their workflow. Local owner
+    IDs describe storage scope, not authentication or permission to access it.
+    """
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self.connect()) as db:
+            migrate(db, "ledger")
+
+    def connect(self) -> sqlite3.Connection:
+        """Return a connection the caller must close; callers own write transactions."""
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA journal_mode=WAL")
+        return db
+
+    def ingest(
+        self,
+        *,
+        owner_id: str,
+        account_id: str,
+        file_hash: str,
+        rows: Sequence[PreparedTransaction],
+        decisions: Mapping[int, str | None],
+    ) -> ImportResult:
+        """Save a fully validated import, serializing duplicate checks and writes.
+
+        Prepared rows come from import_service, not directly from HTTP input.
+        An unresolved overlap returns a preview without persisting any rows.
+        """
+        if not rows:
+            raise ValueError("An import must contain transactions.")
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            account = db.execute(
+                "SELECT account_number FROM accounts WHERE owner_id=? AND id=?",
+                (owner_id, account_id),
+            ).fetchone()
+            if account is None:
+                raise ValueError("Account not found in the current owner scope.")
+            numbers = {row.transaction.account_number for row in rows}
+            if len(numbers) != 1:
+                raise ValueError("All rows must belong to the same RAČUN.")
+            account_number = next(iter(numbers))
+            if (
+                account["account_number"] is not None
+                and account["account_number"] != account_number
+            ):
+                raise ValueError("CSV RAČUN does not match the selected account.")
+            if db.execute(
+                "SELECT 1 FROM accounts WHERE owner_id=? AND account_number=? AND id!=?",
+                (owner_id, account_number, account_id),
+            ).fetchone():
+                raise ValueError("CSV RAČUN already belongs to another account in this scope.")
+            existing = db.execute(
+                "SELECT id,status,row_count FROM imports WHERE owner_id=? AND account_id=? AND file_hash=?",
+                (owner_id, account_id, file_hash),
+            ).fetchone()
+            if existing:
+                if existing["status"] != "completed":
+                    raise ValueError("An incomplete import already exists for this file.")
+                return ImportResult(
+                    "completed",
+                    existing["id"],
+                    existing["row_count"],
+                    reused_count=existing["row_count"],
+                    already_imported=True,
+                )
+            candidates: dict[str, tuple[str, ...]] = {}
+            for row in rows:
+                if row.fingerprint in candidates:
+                    continue
+                transaction = row.transaction
+                candidates[row.fingerprint] = tuple(
+                    match["id"]
+                    for match in db.execute(
+                        """SELECT id FROM transactions WHERE owner_id=? AND account_id=? AND (
+                        (fingerprint_version=? AND fingerprint=?) OR
+                        (transaction_date IS NULL AND direction=? AND amount_minor=? AND currency=?
+                         AND description_key=? AND counterparty_key=? AND normalization_version=?))
+                        ORDER BY id""",
+                        (
+                            owner_id,
+                            account_id,
+                            FINGERPRINT_VERSION,
+                            row.fingerprint,
+                            transaction.direction,
+                            transaction.amount_minor,
+                            transaction.currency,
+                            row.description_key,
+                            row.counterparty_key,
+                            NORMALIZATION_VERSION,
+                        ),
+                    )
+                )
+            conflicts, targets = plan_import(rows, candidates, decisions)
+            if conflicts:
+                return ImportResult("needs_review", None, len(rows), conflicts=conflicts)
+            db.execute(
+                "UPDATE accounts SET account_number=? WHERE owner_id=? AND id=? AND account_number IS NULL",
+                (account_number, owner_id, account_id),
+            )
+            import_id = uuid4().hex
+            db.execute(
+                """INSERT INTO imports
+                (id,owner_id,account_id,file_hash,parser_version,status,row_count)
+                VALUES (?,?,?,?,?,'needs_review',?)""",
+                (import_id, owner_id, account_id, file_hash, PARSER_VERSION, len(rows)),
+            )
+            inserted_count = 0
+            for row in rows:
+                transaction = row.transaction
+                transaction_id = targets[transaction.row_number]
+                if transaction_id is None:
+                    transaction_id = uuid4().hex
+                    db.execute(
+                        """INSERT INTO transactions
+                        (id,owner_id,account_id,booking_date,transaction_date,direction,amount_minor,currency,
+                         namen,description_key,counterparty,counterparty_key,normalization_version,
+                         fingerprint,fingerprint_version,original_amount)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (
+                            transaction_id,
+                            owner_id,
+                            account_id,
+                            transaction.booking_date.isoformat()
+                            if transaction.booking_date
+                            else None,
+                            transaction.transaction_date.isoformat(),
+                            transaction.direction,
+                            transaction.amount_minor,
+                            transaction.currency,
+                            transaction.namen,
+                            row.description_key,
+                            transaction.counterparty,
+                            row.counterparty_key,
+                            NORMALIZATION_VERSION,
+                            row.fingerprint,
+                            FINGERPRINT_VERSION,
+                            transaction.original_amount,
+                        ),
+                    )
+                    inserted_count += 1
+                db.execute(
+                    """INSERT INTO import_rows
+                    (import_id,row_number,owner_id,account_id,transaction_id,status,
+                     fingerprint,fingerprint_version,occurrence_index)
+                    VALUES (?,?,?,?,?,'linked',?,?,?)""",
+                    (
+                        import_id,
+                        transaction.row_number,
+                        owner_id,
+                        account_id,
+                        transaction_id,
+                        row.fingerprint,
+                        FINGERPRINT_VERSION,
+                        row.occurrence_index,
+                    ),
+                )
+            db.execute(
+                """UPDATE imports SET status='completed',
+                completed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND owner_id=? AND account_id=?""",
+                (import_id, owner_id, account_id),
+            )
+            return ImportResult(
+                "completed",
+                import_id,
+                len(rows),
+                inserted_count=inserted_count,
+                reused_count=len(rows) - inserted_count,
+            )

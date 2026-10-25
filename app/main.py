@@ -4,6 +4,7 @@ import json
 import os
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -11,30 +12,38 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.cache import CategoryCache, description_key
-from app.categorizer import CategorizationError, OpenAICategorizer, CategorizationResult, TokenUsage
-from app.review import ReviewStore, ReviewConflict, group_id
+from app.categorizer import CategorizationError, CategorizationResult, OpenAICategorizer, TokenUsage
 from app.csv_service import (
     CsvValidationError,
     ParsedCsv,
+    original_tags,
     parse_and_transform,
     parse_confirmed_categories,
     parse_for_recategorization,
     parse_transaction_context,
-    original_tags,
     render_csv,
 )
+from app.ledger_api import router as ledger_router
+from app.review import (
+    GroupUpdateData,
+    ReviewConflict,
+    ReviewStore,
+    SaveResult,
+    UndoResult,
+    group_id,
+)
 from app.taxonomy import (
+    DEFAULT_CATEGORIES,
     REVIEW_CATEGORY,
     CategoryDefinition,
-    DEFAULT_CATEGORIES,
     normalize_categories,
     taxonomy_fingerprint,
 )
 
-
 app = FastAPI(title="Transaction Categorizer", version="1.0.0")
-FRONTEND_DIR = Path(__file__).resolve().parent.parent / 'frontend' / 'dist'
-app.mount('/assets', StaticFiles(directory=FRONTEND_DIR / 'assets', check_dir=False), name='assets')
+app.include_router(ledger_router)
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets", check_dir=False), name="assets")
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
@@ -80,10 +89,13 @@ def parse_categories(raw: str | None) -> list[CategoryDefinition]:
 
 @app.get("/", response_class=FileResponse)
 def index() -> FileResponse:
-    path = FRONTEND_DIR / 'index.html'
+    path = FRONTEND_DIR / "index.html"
     if not path.is_file():
-        raise HTTPException(status_code=503, detail='Frontend is not built. Run npm ci && npm run build in frontend/, or use the Vite development server.')
-    return FileResponse(path, headers={'Cache-Control': 'no-cache'})
+        raise HTTPException(
+            status_code=503,
+            detail="Frontend is not built. Run npm ci && npm run build in frontend/, or use the Vite development server.",
+        )
+    return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")
@@ -120,11 +132,15 @@ async def categorize_csv(
             generated = iter(result.categories)
             tags = [next(generated) if tag is None else tag for tag in resolved]
         else:
-            tags = resolved
+            tags = [tag for tag in resolved if tag is not None]
             result = CategorizationResult(
-                categories=tags, usage=TokenUsage(), model=os.getenv('OPENAI_MODEL', 'gpt-6-luna'),
-                unique_descriptions=len(set(descriptions)), application_cache_hits=len(set(descriptions)),
-                descriptions_sent=0, estimated_cost_usd=Decimal('0'),
+                categories=tags,
+                usage=TokenUsage(),
+                model=os.getenv("OPENAI_MODEL", "gpt-6-luna"),
+                unique_descriptions=len(set(descriptions)),
+                application_cache_hits=len(set(descriptions)),
+                descriptions_sent=0,
+                estimated_cost_usd=Decimal("0"),
             )
         categorized = ParsedCsv(
             rows=[
@@ -152,7 +168,9 @@ async def categorize_csv(
         "X-Descriptions-Sent": str(result.descriptions_sent),
         "X-Unique-Descriptions": str(len(set(descriptions))),
         "X-Estimated-Cost-USD": (
-            f"{result.estimated_cost_usd:.8f}" if result.estimated_cost_usd is not None else "unavailable"
+            f"{result.estimated_cost_usd:.8f}"
+            if result.estimated_cost_usd is not None
+            else "unavailable"
         ),
     }
     return Response(render_csv(categorized), media_type="text/csv; charset=utf-8", headers=headers)
@@ -179,18 +197,25 @@ async def confirm_categories(file: UploadFile = File(...)) -> dict[str, int]:
             assignments = {}
             for item, tag in zip(context, tags, strict=True):
                 if not tag:
-                    raise CsvValidationError('Every reviewed row must have a category.')
+                    raise CsvValidationError("Every reviewed row must have a category.")
                 gid = group_id(*item)
                 if gid in assignments and assignments[gid] != tag:
-                    raise CsvValidationError('Conflicting categories for one exact transaction group. Use the review table to inspect it.')
+                    raise CsvValidationError(
+                        "Conflicting categories for one exact transaction group. Use the review table to inspect it."
+                    )
                 assignments[gid] = tag
             allowed = {c.name for c in default_categories()}
             if any(tag not in allowed for tag in assignments.values()):
-                raise CsvValidationError('Choose categories from the current taxonomy.')
+                raise CsvValidationError("Choose categories from the current taxonomy.")
             import_id = review.import_csv(raw, file.filename)
-            entries = review.state(taxonomy_fingerprint(default_categories()), allowed, import_id)['entries']
-            updates = [dict(id=g['id'], category=assignments[g['id']], revision=g['revision']) for g in entries]
-            count = review.save(updates, allowed)['saved']
+            entries = review.state(taxonomy_fingerprint(default_categories()), allowed, import_id)[
+                "entries"
+            ]
+            updates: list[GroupUpdateData] = [
+                dict(id=g["id"], category=assignments[g["id"]], revision=g["revision"])
+                for g in entries
+            ]
+            count = review.save(updates, allowed)["saved"]
         cache.store_context(context)
     except ReviewConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -210,8 +235,13 @@ def cached_categories() -> dict[str, object]:
         "categories": [category.name for category in taxonomy],
         "unknown_count": sum(entry.category == REVIEW_CATEGORY for entry in entries),
         "entries": [
-            {"namen": entry.namen, "category": entry.category, "source": entry.source,
-             "type": entry.type, "recipient": entry.recipient}
+            {
+                "namen": entry.namen,
+                "category": entry.category,
+                "source": entry.source,
+                "type": entry.type,
+                "recipient": entry.recipient,
+            }
             for entry in entries
         ],
     }
@@ -238,39 +268,55 @@ def update_cached_categories(batch: CategoryUpdates) -> dict[str, int]:
     for update in batch.updates:
         namen, category = update.namen.strip(), update.category.strip()
         if not namen or category not in allowed:
-            raise HTTPException(status_code=422, detail="Each edit requires NAMEN and a category from the current taxonomy.")
+            raise HTTPException(
+                status_code=422,
+                detail="Each edit requires NAMEN and a category from the current taxonomy.",
+            )
         key = description_key(namen)
         if key in normalized and normalized[key] != category:
-            raise HTTPException(status_code=422, detail="Conflicting edits for the same NAMEN value.")
+            raise HTTPException(
+                status_code=422, detail="Conflicting edits for the same NAMEN value."
+            )
         normalized[key] = category
         assignments[namen] = category
     return {"saved": category_cache().confirm(assignments)}
 
 
-@app.get('/api/review/groups')
-def review_groups(import_id: str | None = None) -> dict:
+@app.get("/api/review/groups")
+def review_groups(import_id: str | None = None) -> dict[str, Any]:
     taxonomy = default_categories()
     try:
         result = ReviewStore(category_cache()).state(
-            taxonomy_fingerprint(taxonomy), {c.name for c in taxonomy}, import_id)
+            taxonomy_fingerprint(taxonomy), {c.name for c in taxonomy}, import_id
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {**result, 'categories': [c.name for c in taxonomy]}
+    return {**result, "categories": [c.name for c in taxonomy]}
 
 
-@app.post('/api/review/changes')
-def save_group_changes(batch: GroupUpdates) -> dict:
+@app.post("/api/review/changes")
+def save_group_changes(batch: GroupUpdates) -> SaveResult:
     try:
         return ReviewStore(category_cache()).save(
-            [update.model_dump() for update in batch.updates], {c.name for c in default_categories()})
+            [
+                GroupUpdateData(
+                    id=update.id,
+                    category=update.category,
+                    revision=update.revision,
+                    reviewed=update.reviewed,
+                )
+                for update in batch.updates
+            ],
+            {c.name for c in default_categories()},
+        )
     except ReviewConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@app.post('/api/review/changes/{batch_id}/undo')
-def undo_group_changes(batch_id: str) -> dict:
+@app.post("/api/review/changes/{batch_id}/undo")
+def undo_group_changes(batch_id: str) -> UndoResult:
     try:
         return ReviewStore(category_cache()).undo(batch_id)
     except ReviewConflict as exc:
@@ -299,10 +345,7 @@ async def recategorize_from_cache(file: UploadFile = File(...)) -> Response:
         resolved = review.resolve(context, taxonomy_fingerprint(taxonomy), allowed, missing=None)
         tags = [tag if tag is not None else REVIEW_CATEGORY for tag in resolved]
         categorized = ParsedCsv(
-            rows=[
-                {**row, "category": tag}
-                for row, tag in zip(parsed.rows, tags, strict=True)
-            ],
+            rows=[{**row, "category": tag} for row, tag in zip(parsed.rows, tags, strict=True)],
             fieldnames=parsed.fieldnames,
         )
         cache.store_context(context)

@@ -28,11 +28,13 @@ class CacheTests(unittest.TestCase):
             path = Path(directory) / "cache.sqlite3"
             cache = CategoryCache(path)
             cache.confirm({"Transfer": "Unknown"})
-            cache.store_context([
-                ("Transfer", "expense", "Alice"),
-                ("TRANSFER", "income", "Bob"),
-                ("Transfer", "expense", "Alice"),
-            ])
+            cache.store_context(
+                [
+                    ("Transfer", "expense", "Alice"),
+                    ("TRANSFER", "income", "Bob"),
+                    ("Transfer", "expense", "Alice"),
+                ]
+            )
             cache.confirm({"Transfer": "Transfers"})
             entries = CategoryCache(path).list_categories("unused", {"Transfers"}, "Unknown")
         self.assertEqual(entries[0].type, "both")

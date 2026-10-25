@@ -213,7 +213,7 @@ export function ReviewPanel({ refreshToken }: { refreshToken: number }) {
       setSelection(new Set())
       setFocusId(null)
       setStatus(
-        `Saved ${result.saved} groups. Recategorize a CSV below to apply the updated rules.`
+        `Saved ${result.saved} groups. Updated rules apply to matching future transactions.`
       )
       setLoading(true)
       setReload((value) => value + 1)

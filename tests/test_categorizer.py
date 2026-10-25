@@ -3,7 +3,8 @@ import unittest
 from decimal import Decimal
 from types import SimpleNamespace
 
-from app.categorizer import OpenAICategorizer
+from app.categorizer import CategorizationError, OpenAICategorizer, TokenUsage
+from app.taxonomy import CategoryDefinition
 
 
 class FakeResponses:
@@ -25,6 +26,43 @@ class FakeResponses:
 
 
 class CategorizerTests(unittest.TestCase):
+    def test_incomplete_response_is_rejected_even_with_valid_partial_output(self):
+        output = json.dumps({"items": [{"id": "0", "category": "Food"}]})
+        responses = SimpleNamespace(
+            create=lambda **_: SimpleNamespace(output_text=output, status="incomplete")
+        )
+        categorizer = OpenAICategorizer(
+            client=SimpleNamespace(responses=responses), model="synthetic-model"
+        )
+        with self.assertRaises(CategorizationError):
+            categorizer.categorize_batch(
+                ["SHOP"],
+                [CategoryDefinition("Food", "Food"), CategoryDefinition("Travel", "Travel")],
+                TokenUsage(),
+            )
+
+    def test_invalid_response_shapes_are_rejected_safely(self):
+        definitions = [CategoryDefinition("Food", "Food"), CategoryDefinition("Travel", "Travel")]
+        for payload in (
+            [],
+            {},
+            {"items": None},
+            {"items": [None]},
+            {"items": [{"id": [], "category": "Food"}]},
+            {"items": [{"id": "0", "category": "Food", "extra": True}]},
+            {"items": [{"id": "0", "category": "Invented"}]},
+            {"items": [{"id": "0", "category": "Food"}, {"id": "0", "category": "Food"}]},
+        ):
+            with self.subTest(payload=payload):
+                responses = SimpleNamespace(
+                    create=lambda **_: SimpleNamespace(output_text=json.dumps(payload))
+                )
+                categorizer = OpenAICategorizer(
+                    client=SimpleNamespace(responses=responses), model="synthetic-model"
+                )
+                with self.assertRaises(CategorizationError):
+                    categorizer.categorize_batch(["SHOP"], definitions, TokenUsage())
+
     def test_ai_boundary_contains_only_id_and_namen(self):
         responses = FakeResponses()
         client = SimpleNamespace(responses=responses)
@@ -34,7 +72,9 @@ class CategorizerTests(unittest.TestCase):
 
         self.assertEqual(result, ["Food", "Food", "Food"])
         payload = json.loads(responses.calls[0]["input"])
-        self.assertEqual(payload, {"items": [{"id": "0", "namen": "SPAR"}, {"id": "1", "namen": "KAVA"}]})
+        self.assertEqual(
+            payload, {"items": [{"id": "0", "namen": "SPAR"}, {"id": "1", "namen": "KAVA"}]}
+        )
         self.assertFalse(responses.calls[0]["store"])
         self.assertEqual(responses.calls[0]["reasoning"], {"effort": "low"})
         self.assertIn("Unknown", responses.calls[0]["instructions"])

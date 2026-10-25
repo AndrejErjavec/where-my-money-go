@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Literal, Protocol
+
+from app.cache import description_key
+from app.categorizer import PROMPT_VERSION, CategorizationError, TokenPrices, TokenUsage
+from app.tag_resolution import ResolvedTag, TagRevisionConflict
+from app.tag_store import TagStore
+from app.taxonomy import CategoryDefinition, ClassifierVersion, TaxonomyConflict
+
+
+class ClassificationProvider(Protocol):
+    @property
+    def classifier(self) -> ClassifierVersion: ...
+
+    def classify_batch(
+        self,
+        descriptions: Sequence[str],
+        categories: Sequence[CategoryDefinition],
+        usage: TokenUsage,
+    ) -> Mapping[str, str]: ...
+
+
+@dataclass(frozen=True)
+class ClassificationResult:
+    status: Literal["completed", "partial", "failed", "taxonomy_changed", "conflict"]
+    tags: tuple[ResolvedTag, ...]
+    usage: TokenUsage
+    descriptions_sent: int
+    estimated_cost_usd: Decimal | None
+    error: str | None = None
+
+
+def classify_transactions(
+    store: TagStore,
+    owner_id: str,
+    version_id: str,
+    transaction_ids: Sequence[str],
+    *,
+    provider: ClassificationProvider | None = None,
+    model: str | None = None,
+    batch_size: int = 75,
+    max_batches: int = 4,
+) -> ClassificationResult:
+    """Explicit classification/retry of stored rows; never invokes ingestion.
+
+    Each attempt re-resolves current decisions/cache. Valid responses checkpoint
+    before assignment. Calls are bounded and there are no automatic retries.
+    """
+    if not 1 <= batch_size <= 75 or not 1 <= max_batches <= 14:
+        raise ValueError("Use a batch size of 1–75 and a budget of 1–14 batches.")
+    classifier = (
+        provider.classifier
+        if provider
+        else ClassifierVersion(
+            model or os.environ.get("OPENAI_MODEL", "gpt-6-luna"),
+            PROMPT_VERSION,
+        )
+    )
+    if model is not None and model != classifier.model:
+        raise ValueError("Requested model does not match the provider classifier.")
+    if classifier.normalization_version != 1:
+        raise ValueError("Unsupported description normalization version.")
+    snapshot = store.get_version(owner_id, version_id)
+    definitions = [category.definition for category in snapshot.categories]
+    # Configuration errors must be detected before a potentially paid request.
+    prices = TokenPrices.for_model(classifier.model)
+    usage = TokenUsage()
+    descriptions_sent = 0
+    attempts = 0
+    tags: tuple[ResolvedTag, ...] = ()
+    owned_provider = None
+
+    def result(
+        status: Literal["completed", "partial", "failed", "taxonomy_changed", "conflict"],
+        error: str | None = None,
+    ) -> ClassificationResult:
+        # A failed/timed-out request may have incurred usage the client never received.
+        cost = (
+            None
+            if status == "failed"
+            else Decimal("0")
+            if usage.api_calls == 0
+            else prices.estimate(usage)
+            if prices
+            else None
+        )
+        return ClassificationResult(status, tags, usage, descriptions_sent, cost, error)
+
+    try:
+        while True:
+            try:
+                tags = store.resolve_transactions(owner_id, version_id, transaction_ids, classifier)
+            except TaxonomyConflict:
+                tags = ()
+                return result(
+                    "taxonomy_changed", "Taxonomy changed; refresh before retrying classification."
+                )
+            names = store.transaction_descriptions(owner_id, transaction_ids)
+            uncovered = {
+                description_key(names[tag.transaction_id]): names[tag.transaction_id]
+                for tag in tags
+                if tag.needs_classification
+            }
+            if not uncovered:
+                return result("completed")
+            if attempts == max_batches:
+                return result("partial")
+            batch = list(uncovered.values())[:batch_size]
+            batch_keys = {description_key(description) for description in batch}
+            selected = [
+                tag
+                for tag in tags
+                if tag.needs_classification
+                and description_key(names[tag.transaction_id]) in batch_keys
+            ]
+            if provider is None:
+                from app.ai_provider import LedgerAIProvider
+
+                owned_provider = LedgerAIProvider(classifier.model)
+                provider = owned_provider
+            attempts += 1
+            descriptions_sent += len(batch)
+            try:
+                assignments = provider.classify_batch(batch, definitions, usage)
+                if set(assignments) != set(batch) or any(
+                    name not in {definition.name for definition in definitions}
+                    for name in assignments.values()
+                ):
+                    raise CategorizationError(
+                        "The AI response did not match the requested descriptions and taxonomy."
+                    )
+            except CategorizationError:
+                return result(
+                    "failed",
+                    "Classification failed; imported transactions and completed batches remain saved.",
+                )
+            store.store_suggestions(owner_id, version_id, assignments, classifier)
+            try:
+                store.resolve_transactions(
+                    owner_id,
+                    version_id,
+                    [tag.transaction_id for tag in selected],
+                    classifier,
+                    expected_revisions={tag.transaction_id: tag.revision for tag in selected},
+                )
+            except TaxonomyConflict:
+                tags = ()
+                return result(
+                    "taxonomy_changed",
+                    "Taxonomy changed; suggestions were saved for their original version.",
+                )
+            except TagRevisionConflict:
+                tags = ()
+                return result(
+                    "conflict",
+                    "Tags changed; suggestions were saved without overwriting newer assignments.",
+                )
+    finally:
+        if owned_provider is not None:
+            owned_provider.close()
