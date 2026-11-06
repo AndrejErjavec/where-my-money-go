@@ -1,0 +1,94 @@
+# Code map
+
+Where things live today. Read this instead of searching the tree. It records current paths only; [repository-structure.md](repository-structure.md) holds placement rules and the proposed (not yet existing) layout. When you add, rename, or remove a module, route, migration, or test file, update the matching row in the same change.
+
+## Backend (`app/`, flat layout)
+
+Entry point: `app.main:app` (`uvicorn app.main:app`). Layering: HTTP handler → service → domain/pure rules → store (SQL).
+
+### Current ledger flow (put new work here)
+
+| Module | Owns | Tests |
+| --- | --- | --- |
+| `ledger_api.py` | `/api/ledger/*` routes, request validation, error mapping | `test_ledger_api.py` |
+| `ledger_service.py` | Coordinates upload, classify, review, history for the API | `test_ledger_api.py` |
+| `ledger_models.py` | Pydantic/typed response and request models for the ledger API | `test_ledger_api.py` |
+| `ledger_queries.py` | Read-only SQL: history, dashboard aggregates, review groups | `test_ledger_api.py`, `test_ledger_review.py` |
+| `ledger.py` | `LedgerStore`: schema access, atomic ingestion, duplicate candidates | `test_ledger.py` |
+| `import_service.py` | Import orchestration over CSV parse + ledger write | `test_import_service.py` |
+| `import_rules.py` | Automatic occurrence matching and explicit duplicate choices (`plan_import`) | `test_import_service.py` |
+| `csv_service.py` | Bank CSV decoding, column validation, decimal amounts | `test_csv_service.py` |
+| `tag_store.py` | Versioned taxonomy, AI suggestions, confirmed rules, tag resolution I/O | `test_tag_store.py`, `test_ledger_tags.py` |
+| `tag_resolution.py` | Pure precedence: human rule > broad mapping > AI; confirmed Unknown blocks AI | `test_ledger_tags.py` |
+| `taxonomy.py` | Category definitions, normalization, fingerprints | `test_taxonomy.py` |
+| `classification_service.py` | Bounded AI classification, safe response diagnostics and outcome logging; never runs on recategorize | `test_classification_service.py` |
+| `ai_provider.py` | Provider adapter (`LedgerAIProvider`); payload is NAMEN + taxonomy only | `test_classification_service.py` |
+| `ledger_review.py` | Atomic combined category + transfer review save, revision conflicts, Undo; accept-AI-tags preview/batch and owner-scoped untagged selection | `test_ledger_review.py` |
+| `transfer_store.py` | Per-transaction own-account transfer markers and Undo | `test_transfers.py` |
+| `transaction_names.py` | Per-transaction display names with independent revision | `test_transaction_names.py` |
+
+### Legacy description-only flow (compatibility only; do not add features)
+
+| Module | Owns | Tests |
+| --- | --- | --- |
+| `main.py` | App assembly, static files, legacy `/api/categorize`, `/api/cache/*`, `/api/review/*`, `/api/recategorize/cache` | `test_api.py` |
+| `review.py` | `ReviewStore`: legacy groups, decisions, batches, Undo | `test_review.py` |
+| `cache.py` | `CategoryCache`: description-keyed category memory | `test_cache.py` |
+| `categorizer.py` | `OpenAICategorizer`, token usage and price estimates | `test_categorizer.py` |
+
+### Shared
+
+`frontend_assets.py` serves public PWA manifest, worker, offline page and allowlisted icons, without accessing the ledger. Tests: `test_frontend_assets.py`. Routes: `GET /manifest.webmanifest`, `/sw.js`, `/offline.html`, `/icons/{name}` (fixed public filenames only).
+
+`config.py` loads environment (`load_environment`); tests in `test_config.py`.
+
+### Migrations (`app/migrations/`, ordered per history, run by `runner.py`)
+
+Applied files are immutable; add a new numbered file instead of editing one. Tests: `test_migrations.py`, `test_review_migration_upgrade.py`; legacy-schema fixture `tests/legacy_schema.sql`.
+
+| History | Files | Purpose |
+| --- | --- | --- |
+| cache | `cache_001` | Legacy confirmed categories |
+| review | `review_001` | Legacy review imports, observations, decisions, batches |
+| ledger | `ledger_001` owners/accounts/imports/transactions; `_002` account number; `_003` `is_internal_transfer` + transfer history; `_004` `display_name` | Permanent ledger |
+| tags | `tags_001` taxonomies/suggestions; `_002` transaction overrides; `_003` combined review batches; `_004` taxonomy scope and stable category identity; `_005` review batch `origin` (`person` or `ai_accept`) | Tag memory and combined review |
+
+### HTTP routes
+
+Ledger (`ledger_api.py`, prefix `/api/ledger`): `GET /context`; upload `POST` (imports; `detect_account` picks or creates the account from RAČUN); `GET /imports/{id}`; `POST /imports/{id}/classify`; `GET /transactions` (search, sort and direction before pagination); `GET /dashboard`; `GET /transactions/{id}/category-context`; `PUT /transactions/{id}/name`; `PUT /transactions/{id}/transfer`; `POST /transfer-changes/{batch}/undo`; `GET /review/groups` (filters include `import_id`, `unreviewed`, `accepted_from_ai`, member-date/amount sort); `GET /review/accept-preview`; `POST /review/accept`; `POST /review/classify` (explicit bounded AI tagging of untagged group members); `GET /review/groups/{group}/transactions` (search and sort within the fixed group); `POST /review/changes`; `POST /review/changes/{batch}/undo`.
+
+Legacy (`main.py`): `GET /health`, `POST /api/categorize`, `POST /api/cache/confirm`, `GET|PUT /api/cache/categories`, `PUT /api/cache/categories/batch`, `GET /api/review/groups`, `POST /api/review/changes`, `POST /api/review/changes/{batch}/undo`, `POST /api/recategorize/cache`.
+
+## Frontend (`frontend/src/`)
+
+| Path | Owns | Tests |
+| --- | --- | --- |
+| `App.tsx` | Indigo shell, Dashboard/Import/Review/History navigation, owns active drafts | `e2e/workflows.spec.ts` |
+| `lib/ledger-api.ts` | Checked ledger transport and response validation (mirror of `ledger_models.py`) | `tests/ledger-api.test.ts` |
+| `lib/api.ts` | Legacy API client | `e2e/workflows.spec.ts` |
+| `lib/taxonomy.ts`, `lib/tag-validation.ts` | Category list and draft validation (feedback only; backend validates) | `tests/tag-validation.test.ts` |
+| `components/review-panel.tsx` | Unified Review table (large, ~800 lines: grep for the symbol you need) | `tests/ledger-review.test.ts`, `e2e/workflows.spec.ts`, `e2e/transfers.spec.ts`, `e2e/review-tagging.spec.ts` |
+| `components/upload-panel.tsx` | Legacy CSV categorize upload | `e2e/workflows.spec.ts` |
+| `lib/pwa.ts`, `public/sw.js`, `public/offline.html`, `public/manifest.webmanifest`, `public/icons/` | Production PWA registration, install metadata/icons and a data-free offline reconnect page; API responses are never cached | `e2e/pwa.spec.ts`, backend `test_frontend_assets.py` |
+| `index.css`, `assets/fonts/` | Design tokens, local licensed Inter/Manrope fonts, responsive and dark appearance | `e2e/workflows.spec.ts` |
+| `lib/category-color.ts` | Stable category colors for bands and transaction chips (presentation only) | `e2e/dashboard.spec.ts` |
+| `components/ui/` | shadcn-style primitives; no domain knowledge | none |
+| `features/ledger/transaction-filters.tsx` | Shared search, signed amount/value-date sorting and optional type selector for all ledger lists | `e2e/ledger.spec.ts`, `e2e/dashboard.spec.ts`, `e2e/workflows.spec.ts` |
+| `features/ledger/` | Import (`ledger-panel`, `use-ledger-upload`, `accept-suggestions`), duplicates, history, row/detail views, rename, reassign category, `retry-tagging.tsx` Review AI action/activity log | `e2e/ledger.spec.ts`, `e2e/transaction-names.spec.ts`, `e2e/review-tagging.spec.ts` |
+| `features/dashboard/` | Filters, split totals, category bands and mini-bars, transaction list | `tests/dashboard.test.ts`, `e2e/dashboard.spec.ts` |
+
+Real-API browser check: `e2e/ledger.integration.ts` with `playwright.ledger.config.ts` and `tests/ledger_browser_server.py` (disposable database, stub provider). Other Playwright specs mock the API. The standard Playwright configuration also runs `e2e/pwa.spec.ts` against its owned production build/preview on port 5177; it checks installability, offline cache privacy, reconnect, development isolation and waiting updates.
+
+## Docs
+
+Deployment: root `Dockerfile` (frontend/dependency/runtime stages), `.dockerignore` (allowlisted context), `compose.yaml` (single container and durable volume), `.github/workflows/container.yml` (push/PR image build and smoke test), `deploy/container_smoke.py` (isolated synthetic import and recreation check). The existing `.github/workflows/ci.yml` retains application checks.
+
+| Doc | Use when |
+| --- | --- |
+| [architecture.md](architecture.md) | Product boundaries, ADRs, approval checkpoint |
+| [deployment.md](deployment.md) | Docker/Compose operation, container CI and production SQLite migration/rollback plan |
+| [ledger-review-design.md](ledger-review-design.md) | Review/matching/transfer behavior and rollout |
+| [repository-structure.md](repository-structure.md) | Placing/moving modules, dependency rules |
+| [design/design.md](design/design.md) | UI visual work only |
+| [current-features-designer-brief.md](current-features-designer-brief.md) | UI design briefing only |
+| [manual-tagging-design.md](manual-tagging-design.md) | Historical rationale; mostly superseded |

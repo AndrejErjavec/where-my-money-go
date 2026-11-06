@@ -11,14 +11,36 @@ from app.classification_service import (
     ClassificationProvider,
     ClassificationResult,
     classify_transactions,
+    failure_response,
+    log_classification_failure,
 )
 from app.import_rules import ImportResult
 from app.import_service import import_csv
 from app.ledger import DEFAULT_ACCOUNT_ID, LOCAL_OWNER_ID
-from app.ledger_models import ImportStatus, LedgerNotFound, TransactionPage
+from app.ledger_models import (
+    DashboardView,
+    ImportStatus,
+    LedgerNotFound,
+    ReviewSort,
+    ReviewTaggingScope,
+    TransactionNameChange,
+    TransactionPage,
+    TransactionSort,
+    TransferChange,
+)
 from app.ledger_queries import LedgerQueries
+from app.ledger_review import (
+    AcceptPreview,
+    LedgerReview,
+    ReviewCategoryContext,
+    ReviewEdit,
+    ReviewPage,
+    ReviewSaved,
+)
 from app.tag_store import TagStore
 from app.taxonomy import ClassifierVersion, TaxonomyConflict, TaxonomySnapshot
+from app.transaction_names import TransactionNames
+from app.transfer_store import TransferStore
 
 
 @dataclass(frozen=True)
@@ -45,6 +67,13 @@ class LedgerService:
             provider.classifier
             if provider is not None
             else ClassifierVersion(os.environ.get("OPENAI_MODEL") or "gpt-6-luna", PROMPT_VERSION)
+        )
+
+    def rename_transaction(
+        self, transaction_id: str, name: str | None, expected_revision: int
+    ) -> TransactionNameChange:
+        return TransactionNames(self.store.ledger).rename(
+            LOCAL_OWNER_ID, transaction_id, name, expected_revision
         )
 
     def taxonomy(self, taxonomy_id: str | None) -> TaxonomySnapshot:
@@ -109,7 +138,8 @@ class LedgerService:
                     "Taxonomy changed; refresh before retrying.",
                 )
             )
-        except CategorizationError:
+        except CategorizationError as exc:
+            log_classification_failure(exc)
             classification = ClassificationResult(
                 "failed",
                 (),
@@ -117,6 +147,7 @@ class LedgerService:
                 0,
                 None,
                 "Classification is unavailable; imported transactions remain saved.",
+                (failure_response(exc, self.classifier.model),),
             )
         status = self.status(import_id, snapshot.taxonomy_id)
         if (
@@ -124,27 +155,23 @@ class LedgerService:
             and classification.status == "completed"
             and status.pending_count
         ):
-            classification = ClassificationResult(
-                "partial",
-                classification.tags,
-                classification.usage,
-                classification.descriptions_sent,
-                classification.estimated_cost_usd,
-            )
+            classification = replace(classification, status="partial")
         return RetryOutcome(status, classification)
 
     def upload(
         self,
         raw: bytes,
         *,
-        account_id: str = DEFAULT_ACCOUNT_ID,
+        account_id: str | None = DEFAULT_ACCOUNT_ID,
         taxonomy_id: str | None = None,
         decisions: Mapping[int, str | None] | None = None,
         classify: bool = True,
         max_batches: int = 4,
     ) -> UploadOutcome:
         snapshot = self.taxonomy(taxonomy_id)
-        if not any(account.id == account_id for account in self.queries.accounts(LOCAL_OWNER_ID)):
+        if account_id is not None and not any(
+            account.id == account_id for account in self.queries.accounts(LOCAL_OWNER_ID)
+        ):
             raise LedgerNotFound("Account not found.")
         imported = import_csv(
             self.store.ledger,
@@ -188,6 +215,8 @@ class LedgerService:
         date_to: date | None = None,
         direction: str | None = None,
         transaction_ids: Sequence[str] | None = None,
+        search: str = "",
+        sort: TransactionSort = "date_desc",
     ) -> TransactionPage:
         return self.queries.transactions(
             LOCAL_OWNER_ID,
@@ -201,4 +230,150 @@ class LedgerService:
             date_to=date_to,
             direction=direction,
             transaction_ids=transaction_ids,
+            search=search,
+            sort=sort,
         )
+
+    def dashboard(
+        self,
+        *,
+        taxonomy_id: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        direction: str | None = None,
+        search: str = "",
+        category_id: str | None = None,
+        untagged: bool = False,
+        sort: TransactionSort = "date_desc",
+        limit: int = 25,
+        offset: int = 0,
+    ) -> DashboardView:
+        return self.queries.dashboard(
+            LOCAL_OWNER_ID,
+            self.taxonomy(taxonomy_id),
+            self.classifier,
+            date_from=date_from,
+            date_to=date_to,
+            direction=direction,
+            search=search,
+            category_id=category_id,
+            untagged=untagged,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+
+    def set_transfer(
+        self, transaction_id: str, value: bool, expected_revision: int
+    ) -> TransferChange:
+        return TransferStore(self.store.ledger).set_transfer(
+            LOCAL_OWNER_ID, transaction_id, value, expected_revision
+        )
+
+    def undo_transfer(self, batch_id: str) -> TransferChange:
+        return TransferStore(self.store.ledger).undo(LOCAL_OWNER_ID, batch_id)
+
+    def review(self) -> LedgerReview:
+        return LedgerReview(self.store, self.classifier)
+
+    def classify_review(
+        self, version: str, group_ids: Sequence[str], *, max_batches: int = 4
+    ) -> tuple[ReviewTaggingScope, ClassificationResult]:
+        snapshot = self.taxonomy(None)
+        if snapshot.id != version:
+            raise TaxonomyConflict("Taxonomy changed; refresh before tagging.")
+        review = self.review()
+        ids, _ = review.untagged_transactions(snapshot, group_ids)
+        try:
+            result = classify_transactions(
+                self.store,
+                LOCAL_OWNER_ID,
+                snapshot.id,
+                ids,
+                provider=self.provider,
+                model=self.classifier.model,
+                max_batches=max_batches,
+            )
+        except CategorizationError as exc:
+            log_classification_failure(exc)
+            result = ClassificationResult(
+                "failed",
+                (),
+                TokenUsage(),
+                0,
+                None,
+                "Classification is unavailable. Check provider configuration and try again.",
+                (failure_response(exc, self.classifier.model),),
+            )
+        _, pending = review.untagged_transactions(snapshot, group_ids)
+        if result.status == "completed" and pending:
+            result = replace(result, status="partial")
+        return ReviewTaggingScope(len(ids), pending), result
+
+    def save_review(self, version: str, edits: Sequence[ReviewEdit]) -> ReviewSaved:
+        snapshot = self.taxonomy(None)
+        if snapshot.id != version:
+            raise TaxonomyConflict("Taxonomy changed; refresh before saving.")
+        return self.review().save(snapshot, edits)
+
+    def review_accept_preview(self, import_id: str) -> AcceptPreview:
+        return self.review().accept_preview(self.taxonomy(None), import_id)
+
+    def accept_review(self, version: str, import_id: str, digest: str) -> ReviewSaved:
+        snapshot = self.taxonomy(None)
+        if snapshot.id != version:
+            raise TaxonomyConflict("Taxonomy changed; refresh before saving.")
+        return self.review().accept(snapshot, import_id, digest)
+
+    def undo_review(self, batch: str) -> ReviewSaved:
+        return self.review().undo(self.taxonomy(None), batch)
+
+    def review_groups(
+        self,
+        *,
+        search: str = "",
+        direction: str = "",
+        category: str = "",
+        needs_review: bool = False,
+        unreviewed: bool = False,
+        accepted_from_ai: bool = False,
+        import_id: str = "",
+        account_id: str = "",
+        date_from: date | None = None,
+        date_to: date | None = None,
+        limit: int = 50,
+        offset: int = 0,
+        sort: ReviewSort = "group_size",
+    ) -> ReviewPage:
+        return self.review().page(
+            self.taxonomy(None),
+            search=search,
+            direction=direction,
+            category=category,
+            needs_review=needs_review,
+            unreviewed=unreviewed,
+            accepted_from_ai=accepted_from_ai,
+            import_id=import_id,
+            account_id=account_id,
+            date_from=date_from,
+            date_to=date_to,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+        )
+
+    def review_members(
+        self,
+        identity: str,
+        limit: int = 25,
+        offset: int = 0,
+        *,
+        search: str = "",
+        sort: TransactionSort = "date_desc",
+    ) -> TransactionPage:
+        return self.review().members(
+            self.taxonomy(None), identity, limit, offset, search=search, sort=sort
+        )
+
+    def category_context(self, transaction_id: str) -> ReviewCategoryContext:
+        return self.review().category_context(self.taxonomy(None), transaction_id)

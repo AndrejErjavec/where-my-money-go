@@ -2,12 +2,27 @@
 
 ## Read before changing code
 
-- Read [README.md](README.md) for current behavior, setup, and checks.
-- Read [docs/architecture.md](docs/architecture.md) for the proposed direction and recorded decisions. It is not evidence that the ledger or other planned capabilities exist, nor blanket authorization to implement them. Respect its approval checkpoint before restructuring or migrating storage.
-- Read [docs/repository-structure.md](docs/repository-structure.md) before adding modules or reorganizing code. It defines a proposed layout and dependency boundaries; use the current paths until the relevant refactor is authorized. Do not create empty future-feature scaffolding or move files just to match the tree.
-- Read [docs/manual-tagging-design.md](docs/manual-tagging-design.md) when changing review or matching behavior. Its broader rules, aliases, and transaction exceptions are proposals. Where its older retention/download proposals differ from the architecture agreement, use the architecture agreement for future implementation.
-- Inspect the relevant implementation and tests. If a task conflicts with a documented invariant or depends on an unresolved product decision, explain the conflict and request a decision before implementing the conflicting part.
-- Keep this file focused on durable instructions. Keep feature plans, detailed designs, and implementation status in the linked documents.
+Read this file, then [docs/code-map.md](docs/code-map.md) (module/route/migration/test map; use it instead of grep or find to locate code). Read further documents only for the area you are touching:
+
+| Task | Read |
+| --- | --- |
+| Setup, run, or user-facing behavior | The relevant [README.md](README.md) section |
+| Review, matching, transfers, categories | [docs/ledger-review-design.md](docs/ledger-review-design.md) |
+| Storage, migrations, imports, product boundaries | [docs/architecture.md](docs/architecture.md): ADRs and approval checkpoint |
+| Adding, moving, or splitting modules | [docs/repository-structure.md](docs/repository-structure.md): dependency rules; its tree is a proposal, use current paths until a refactor is authorized |
+| UI visual or styling work | [docs/design.md](docs/design.md) |
+| Never needed for code changes | [docs/manual-tagging-design.md](docs/manual-tagging-design.md) (historical; its retention/download proposals lose to the architecture agreement), [docs/current-features-designer-brief.md](docs/current-features-designer-brief.md) |
+
+Planned capabilities in the docs are not evidence that they exist and not authorization to build them. If a task conflicts with a documented invariant or depends on an unresolved product decision, explain the conflict and request a decision before implementing the conflicting part. Keep this file to durable instructions; put feature plans and status in the linked documents.
+
+## Navigate efficiently
+
+- Locate code through the code map, then open the file by symbol: grep for the definition, then read that line range. Read whole files only when under ~300 lines or when the change spans them. `review-panel.tsx`, `tag_store.py`, `ledger_review.py`, and `ledger-api.ts` are large.
+- Do not re-read a file you just edited or run a check twice without a change in between.
+- Do not scan `node_modules`, `.venv`, `data/`, `app/static`, lockfiles, caches, or `dist`. Never open `.env` or anything under `data/`.
+- Issue independent reads/greps in one batch. Use a search subagent only for broad sweeps with no known entry point.
+- `app/main.py`, `app/review.py`, `app/cache.py`, and `app/categorizer.py` are the legacy description-only flow, kept for compatibility. New behavior belongs in the `ledger_*`/`tag_*` modules.
+- Applied migrations are immutable. Add a new numbered file; never edit an existing one.
 
 ## Task workflow
 
@@ -69,6 +84,17 @@ Use the existing tools; update this section when the repository's supported comm
 | Schema or matching changes | Add focused migration, data-preservation, conflict, or matching tests as appropriate, then run backend checks. |
 | Documentation only | Check commands against current configuration, links, and consistency with current versus proposed behavior; runtime tests are unnecessary unless executable behavior changes. |
 
+Iterate with targeted checks, then run the full `make check-*` target once before finishing:
+
+| Scope | Command |
+| --- | --- |
+| One backend test module | `uv run --locked python -m unittest tests.test_ledger_review -v` |
+| Backend lint/types for edits | `uv run --locked ruff check app tests && uv run --locked ruff format --check app tests && uv run --locked mypy` |
+| One frontend unit test | `cd frontend && node --experimental-strip-types --test tests/dashboard.test.ts` |
+| One browser spec | `cd frontend && npx playwright test e2e/transfers.spec.ts` |
+
+Run browser checks only when UI interaction or API mocks changed. The map of tests to modules is in [docs/code-map.md](docs/code-map.md).
+
 - Install frontend dependencies with `npm ci` when needed. Playwright requires Chromium; use `npx playwright install chromium` if missing. Report environment/setup failures separately from application failures.
 - Existing browser tests mock API responses. They verify frontend behavior, not full-stack integration. For changes crossing the API boundary, verify the affected integration with a disposable database and a stubbed AI provider.
 - Keep automated checks deterministic and free of live AI calls. Paid/live evaluations require explicit authorization and a spending bound.
@@ -76,6 +102,14 @@ Use the existing tools; update this section when the repository's supported comm
 - Do not delete regression tests, relax assertions, disable lint/type checks, or hide failures to make a change pass. Report pre-existing failures and fix unrelated ones separately.
 - Declare Python dependencies in `pyproject.toml` and regenerate `uv.lock` with uv; never edit the lockfile manually. Use `uv sync --locked` for reproducible setup. Dependency upgrades are explicit tasks; do not regenerate a lockfile to bypass CI failures.
 - GitHub Actions runs `make check-backend`, `make check-frontend`, and `make check-browser` on pushes and pull requests. Keep these commands aligned with local verification. Do not exclude backend modules or add blanket type/lint suppressions to pass checks. Mypy currently checks application code, while Ruff checks application code and tests. Migrations tooling remains a separate foundation task.
+
+## Definition of done
+
+- Behavior change has a test of observable behavior; a bug has a regression test.
+- Migrations have an ordered file plus an upgrade/data-preservation test.
+- API changes update backend models, `frontend/src/lib/ledger-api.ts`, callers, and tests together.
+- Affected rows in [docs/code-map.md](docs/code-map.md) and any behavior docs are updated (new module, route, migration, or test file).
+- Final report lists checks actually run with results, checks not run and why, and limitations.
 
 ## Human approval gates
 

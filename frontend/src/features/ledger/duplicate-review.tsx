@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
-import { TransactionDetails } from "./history"
+import { TransactionDetails } from "./transaction-details"
 import type { LedgerTransaction, LedgerUpload } from "@/lib/ledger-api"
 
 export function DuplicateReview({

@@ -1,3 +1,4 @@
+import { selectOption } from "./select"
 import { expect, test, type Page } from "@playwright/test"
 
 const context = {
@@ -52,6 +53,8 @@ const imported = {
   inserted_count: 2,
   reused_count: 0,
   already_imported: false,
+  account_id: "default",
+  account_created: false,
   conflicts: [],
 }
 const classification = {
@@ -118,13 +121,47 @@ test("saves before failed tagging, retries only the saved import, and handles re
 }) => {
   let uploads = 0
   let retries = 0
+  const digest = "a".repeat(64)
+  const accepts: unknown[] = []
+  let undone = 0
+  await page.route("**/api/ledger/review/accept-preview*", (route) =>
+    route.fulfill({
+      json: {
+        groups: 2,
+        transactions: 5,
+        left_for_review: 1,
+        digest,
+        taxonomy_version: "v1",
+        categories: [
+          { category: "Bank fees", groups: 1, transactions: 3 },
+          { category: "Groceries", groups: 1, transactions: 2 },
+        ],
+      },
+    })
+  )
+  await page.route("**/api/ledger/review/accept", (route) => {
+    accepts.push(route.request().postDataJSON())
+    return route.fulfill({ json: { batch_id: "batch1", saved: 2 } })
+  })
+  await page.route("**/api/ledger/review/changes/batch1/undo", (route) => {
+    undone += 1
+    return route.fulfill({ json: { batch_id: "batch1", saved: 2 } })
+  })
   await page.route("**/api/ledger/imports", (route) => {
     uploads += 1
     expect(route.request().postData()).toContain('name="classify"\r\n\r\ntrue')
+    expect(route.request().postData()).toContain(
+      'name="detect_account"\r\n\r\ntrue'
+    )
+    expect(route.request().postData()).not.toContain('name="account_id"')
     return route.fulfill({
       status: uploads === 1 ? 201 : 200,
       json: {
-        imported: { ...imported, already_imported: uploads > 1 },
+        imported: {
+          ...imported,
+          already_imported: uploads > 1,
+          account_created: uploads === 1,
+        },
         status,
         classification: uploads === 1 ? classification : null,
       },
@@ -158,10 +195,65 @@ test("saves before failed tagging, retries only the saved import, and handles re
   await expect(
     page.getByText(classification.error, { exact: true })
   ).toBeVisible()
+  await expect(
+    page.getByText(
+      "A new account was created from the file's account number.",
+      {
+        exact: false,
+      }
+    )
+  ).toBeVisible()
+  await expect(
+    page.getByRole("button", { name: "Review tags", exact: true })
+  ).toBeVisible()
+  await page
+    .getByRole("button", { name: "Accept all (2 groups)", exact: true })
+    .click()
+  const confirmation = page.getByRole("region", { name: "Confirm AI tags" })
+  await expect(confirmation).toContainText(
+    "Bank fees: 1 groups · 3 transactions"
+  )
+  await expect(confirmation).toContainText("1 Unknown or mixed groups stay")
+  await confirmation.getByRole("button", { name: "Cancel" }).click()
+  expect(accepts).toEqual([])
+  await page.getByRole("button", { name: /^Accept all/ }).click()
+  await confirmation
+    .getByRole("button", { name: "Confirm and save", exact: true })
+    .click()
+  await expect(page.getByText("Accepted 2 groups.")).toBeVisible()
+  expect(accepts).toEqual([
+    { taxonomy_version: "v1", import_id: "import1", digest },
+  ])
+  await page.getByRole("button", { name: "Undo", exact: true }).click()
+  await expect(page.getByText("Undone.")).toBeVisible()
+  expect(undone).toBe(1)
   await page.getByRole("button", { name: "Continue AI tagging" }).click()
   await expect(
     page.getByText("2 transactions saved · 2 tagged · 0 awaiting tagging")
   ).toBeVisible()
+  const reviewRequests: URL[] = []
+  await page.route("**/api/ledger/review/groups*", (route) => {
+    reviewRequests.push(new URL(route.request().url()))
+    return route.fulfill({ status: 503, json: { detail: "Synthetic" } })
+  })
+  await page.getByRole("button", { name: "Review tags", exact: true }).click()
+  await expect(
+    page.getByText("Showing unconfirmed tags from", { exact: false })
+  ).toBeVisible()
+  await expect
+    .poll(() => reviewRequests.at(-1)?.searchParams.get("import_id"))
+    .toBe("import1")
+  expect(reviewRequests.at(-1)?.searchParams.get("unreviewed")).toBe("true")
+  await page
+    .getByRole("button", { name: "Show all review groups", exact: true })
+    .click()
+  await expect
+    .poll(() => reviewRequests.at(-1)?.searchParams.has("import_id"))
+    .toBe(false)
+  await expect(
+    page.getByRole("button", { name: "Needs review", exact: true })
+  ).toBeVisible()
+  await page.getByRole("button", { name: "Import", exact: true }).click()
   expect(uploads).toBe(1)
   expect(retries).toBe(1)
   await page
@@ -260,10 +352,7 @@ test("duplicate choices and the selected file survive history filtering and fail
       exact: true,
     })
     .check()
-  await page.getByRole("button", { name: "View", exact: true }).click()
-  await page
-    .getByLabel("Transaction direction", { exact: true })
-    .selectOption("expense")
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click()
   await page.getByRole("button", { name: "Import", exact: true }).click()
   await page.getByRole("button", { name: "Import with these choices" }).click()
   await expect(
@@ -288,6 +377,7 @@ test("duplicate choices and the selected file survive history filtering and fail
   expect(uploads).toBe(3)
 })
 
+// The View page is removed for now; re-enable these assertions if it returns.
 test("history paginates, filters, preserves decimal strings and stays usable on mobile", async ({
   page,
 }) => {
@@ -313,7 +403,7 @@ test("history paginates, filters, preserves decimal strings and stays usable on 
     })
   })
   await page.goto("/")
-  await page.getByRole("button", { name: "View", exact: true }).click()
+  await page.getByRole("button", { name: "History", exact: true }).click()
   await expect(
     page.getByText("1234567890.01 EUR", { exact: false })
   ).toBeVisible()
@@ -333,13 +423,13 @@ test("history paginates, filters, preserves decimal strings and stays usable on 
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole("button", { name: "Toggle Sidebar" }).click()
   await expect(
-    page.getByRole("button", { name: "View", exact: true })
+    page.getByRole("button", { name: "History", exact: true })
   ).toHaveAttribute("aria-current", "page")
   await expect(page.getByLabel("CSV to import", { exact: true })).toBeHidden()
   await page.getByRole("button", { name: "Import", exact: true }).click()
   await expect(page.getByLabel("CSV to import", { exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Toggle Sidebar" }).click()
-  await page.getByRole("button", { name: "View", exact: true }).click()
+  await page.getByRole("button", { name: "History", exact: true }).click()
   await expect(page.getByLabel("From date", { exact: true })).toHaveValue(
     "2026-04-01"
   )
@@ -353,6 +443,81 @@ test("history paginates, filters, preserves decimal strings and stays usable on 
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth
+    )
+  ).toBe(true)
+})
+
+test("history shares search, sort and type filters and retains them across navigation", async ({
+  page,
+}) => {
+  const requests: URL[] = []
+  await page.route("**/api/ledger/transactions*", (route) => {
+    const url = new URL(route.request().url())
+    requests.push(url)
+    const filtered =
+      url.searchParams.has("search") || url.searchParams.has("direction")
+    const offset = Number(url.searchParams.get("offset") ?? 0)
+    return route.fulfill({
+      json: {
+        entries: [
+          {
+            ...entry,
+            id: `transaction${offset}`,
+            namen: filtered ? "Synthetic salary" : entry.namen,
+            direction: filtered ? "income" : "expense",
+          },
+        ],
+        total: filtered ? 1 : 26,
+        limit: 25,
+        offset,
+      },
+    })
+  })
+  await page.goto("/")
+  await page.getByRole("button", { name: "History", exact: true }).click()
+  await page
+    .getByRole("button", { name: "Next transactions", exact: true })
+    .click()
+  await expect
+    .poll(() => requests.at(-1)?.searchParams.get("offset"))
+    .toBe("25")
+  const history = page.locator("#view-history")
+  await selectOption(
+    history.getByRole("combobox", { name: "Transaction type", exact: true }),
+    "income"
+  )
+  await selectOption(
+    history.getByRole("combobox", { name: "Sort transactions", exact: true }),
+    "amount_asc"
+  )
+  await history
+    .getByRole("searchbox", { name: "Search transactions", exact: true })
+    .fill("salary")
+  await expect
+    .poll(() => requests.at(-1)?.searchParams.get("search"))
+    .toBe("salary")
+  expect(requests.at(-1)?.searchParams.get("direction")).toBe("income")
+  expect(requests.at(-1)?.searchParams.get("sort")).toBe("amount_asc")
+  expect(requests.at(-1)?.searchParams.get("offset")).toBe("0")
+  await expect(history.getByRole("table")).toContainText("Synthetic salary")
+  await page.getByRole("button", { name: "Import", exact: true }).click()
+  await page.getByRole("button", { name: "History", exact: true }).click()
+  await expect(
+    history.getByRole("searchbox", { name: "Search transactions", exact: true })
+  ).toHaveValue("salary")
+  await expect(
+    history
+      .getByRole("combobox", { name: "Transaction type", exact: true })
+      .locator('[data-slot="select-value"]')
+  ).toHaveText("Income")
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.screenshot({
+    path: test.info().outputPath("history-shared-filters-mobile.png"),
+    fullPage: true,
+  })
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth
     )
   ).toBe(true)
 })

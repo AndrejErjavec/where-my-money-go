@@ -7,12 +7,16 @@ from typing import Literal
 
 Component = Literal["cache", "review", "ledger", "tags"]
 MIGRATIONS = {
-    "tags": (Path(__file__).with_name("tags_001.sql"), Path(__file__).with_name("tags_002.sql")),
+    "tags": tuple(
+        Path(__file__).with_name(f"tags_{version:03}.sql") for version in (1, 2, 3, 4, 5)
+    ),
     "cache": (Path(__file__).with_name("cache_001.sql"),),
     "review": (Path(__file__).with_name("review_001.sql"),),
     "ledger": (
         Path(__file__).with_name("ledger_001.sql"),
         Path(__file__).with_name("ledger_002.sql"),
+        Path(__file__).with_name("ledger_003.sql"),
+        Path(__file__).with_name("ledger_004.sql"),
     ),
 }
 
@@ -66,7 +70,10 @@ def migrate(db: sqlite3.Connection, component: Component) -> None:
             if version != expected or version > len(scripts):
                 raise MigrationError("Unsupported or non-contiguous migration history.")
             if checksum != checksums[version - 1]:
-                raise MigrationError("An applied migration has changed.")
+                raise MigrationError(
+                    f"Applied {component} migration {version:03d} "
+                    f"({MIGRATIONS[component][version - 1].name}) has changed."
+                )
         for index in range(len(applied), len(scripts)):
             for statement in _statements(scripts[index]):
                 db.execute(statement)

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import logging
 import os
+import re
+import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -11,6 +14,85 @@ from app.categorizer import PROMPT_VERSION, CategorizationError, TokenPrices, To
 from app.tag_resolution import ResolvedTag, TagRevisionConflict
 from app.tag_store import TagStore
 from app.taxonomy import CategoryDefinition, ClassifierVersion, TaxonomyConflict
+
+logger = logging.getLogger(__name__)
+# Emit tagging outcomes under the standard uvicorn launch too, without enabling
+# verbose SDK/HTTP logging or duplicating records through ancestor handlers.
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    logger.addHandler(logging.StreamHandler())
+logger.propagate = False
+
+
+def diagnostic_id(value: object) -> str | None:
+    """Only bounded opaque provider IDs may enter diagnostics or logs."""
+    return (
+        value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) else None
+    )
+
+
+@dataclass(frozen=True)
+class ProviderItem:
+    id: str
+    namen: str
+    category: str
+
+
+@dataclass(frozen=True)
+class ProviderResponse:
+    status: Literal["success", "error"]
+    model: str
+    items: tuple[ProviderItem, ...] = ()
+    response_id: str | None = None
+    request_id: str | None = None
+    http_status: int | None = None
+    error_type: str | None = None
+    error: str | None = None
+
+
+class BatchAssignments(dict[str, str]):
+    def __init__(self, assignments: Mapping[str, str], response: ProviderResponse):
+        super().__init__(assignments)
+        self.response = response
+
+
+class ProviderFailure(CategorizationError):
+    def __init__(self, response: ProviderResponse):
+        super().__init__(response.error)
+        self.response = response
+
+
+def failure_response(exc: CategorizationError, model: str) -> ProviderResponse:
+    if isinstance(exc, ProviderFailure):
+        return exc.response
+    cause: BaseException = exc
+    # Wrapped SDK failures retain their status and request ID, never their text/body.
+    while cause.__cause__ is not None:
+        if getattr(cause, "status_code", None) is not None or type(cause).__module__.startswith(
+            "openai"
+        ):
+            break
+        cause = cause.__cause__
+    status = getattr(cause, "status_code", None)
+    return ProviderResponse(
+        "error",
+        model,
+        request_id=diagnostic_id(getattr(cause, "request_id", None)),
+        http_status=status if isinstance(status, int) and 100 <= status <= 599 else None,
+        error_type=type(cause).__name__,
+        error="OpenAI tagging failed. Check provider configuration or try again explicitly.",
+    )
+
+
+def log_classification_failure(exc: CategorizationError) -> None:
+    response = failure_response(exc, "")
+    logger.warning(
+        "Classification failed: %s; cause=%s status=%s request_id=%s",
+        type(exc).__name__,
+        response.error_type,
+        response.http_status,
+        response.request_id,
+    )
 
 
 class ClassificationProvider(Protocol):
@@ -33,6 +115,7 @@ class ClassificationResult:
     descriptions_sent: int
     estimated_cost_usd: Decimal | None
     error: str | None = None
+    provider_responses: tuple[ProviderResponse, ...] = ()
 
 
 def classify_transactions(
@@ -74,6 +157,7 @@ def classify_transactions(
     attempts = 0
     tags: tuple[ResolvedTag, ...] = ()
     owned_provider = None
+    responses: list[ProviderResponse] = []
 
     def result(
         status: Literal["completed", "partial", "failed", "taxonomy_changed", "conflict"],
@@ -89,7 +173,18 @@ def classify_transactions(
             if prices
             else None
         )
-        return ClassificationResult(status, tags, usage, descriptions_sent, cost, error)
+        logger.log(
+            logging.WARNING
+            if status in {"failed", "conflict", "taxonomy_changed"}
+            else logging.INFO,
+            "Tagging result: status=%s api_calls=%d descriptions=%d",
+            status,
+            usage.api_calls,
+            descriptions_sent,
+        )
+        return ClassificationResult(
+            status, tags, usage, descriptions_sent, cost, error, tuple(responses)
+        )
 
     try:
         while True:
@@ -134,11 +229,31 @@ def classify_transactions(
                     raise CategorizationError(
                         "The AI response did not match the requested descriptions and taxonomy."
                     )
-            except CategorizationError:
+            except CategorizationError as exc:
+                responses.append(failure_response(exc, classifier.model))
+                log_classification_failure(exc)
                 return result(
                     "failed",
                     "Classification failed; imported transactions and completed batches remain saved.",
                 )
+            metadata = assignments.response if isinstance(assignments, BatchAssignments) else None
+            response = ProviderResponse(
+                "success",
+                classifier.model,
+                tuple(
+                    ProviderItem(str(index), name, assignments[name])
+                    for index, name in enumerate(batch)
+                ),
+                response_id=metadata.response_id if metadata else None,
+                request_id=metadata.request_id if metadata else None,
+            )
+            responses.append(response)
+            logger.info(
+                "Tagging success: descriptions=%d request_id=%s response_id=%s",
+                len(batch),
+                response.request_id,
+                response.response_id,
+            )
             store.store_suggestions(owner_id, version_id, assignments, classifier)
             try:
                 store.resolve_transactions(
@@ -160,6 +275,9 @@ def classify_transactions(
                     "conflict",
                     "Tags changed; suggestions were saved without overwriting newer assignments.",
                 )
+    except sqlite3.Error as exc:
+        logger.error("Tagging storage error: type=%s", type(exc).__name__)
+        raise
     finally:
         if owned_provider is not None:
             owned_provider.close()

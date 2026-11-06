@@ -11,11 +11,30 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Respon
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from app.classification_service import ClassificationResult
+from app.classification_service import ClassificationResult, ProviderResponse
 from app.import_rules import MAX_UPLOAD_BYTES, ImportResult
 from app.ledger import DEFAULT_ACCOUNT_ID, LOCAL_OWNER_ID
-from app.ledger_models import AccountView, LedgerNotFound, TransactionPage
+from app.ledger_models import (
+    AccountView,
+    DashboardView,
+    LedgerNotFound,
+    ReviewSort,
+    TransactionNameChange,
+    TransactionNameConflict,
+    TransactionPage,
+    TransactionSort,
+    TransferChange,
+    TransferConflict,
+)
+from app.ledger_review import (
+    AcceptPreview,
+    ReviewCategoryContext,
+    ReviewEdit,
+    ReviewPage,
+    ReviewSaved,
+)
 from app.ledger_service import LedgerService, RetryOutcome, UploadOutcome
+from app.migrations.runner import MigrationError
 from app.tag_resolution import TagRevisionConflict
 from app.tag_store import TagStore
 from app.taxonomy import TaxonomyConflict, TaxonomySnapshot
@@ -58,6 +77,7 @@ class ClassificationResponse(BaseModel):
     descriptions_sent: int
     estimated_cost_usd: str | None
     error: str | None
+    provider_responses: tuple[ProviderResponse, ...] = ()
 
     @classmethod
     def from_result(cls, result: ClassificationResult | None) -> ClassificationResponse | None:
@@ -73,6 +93,7 @@ class ClassificationResponse(BaseModel):
             if result.estimated_cost_usd is not None
             else None,
             error=result.error,
+            provider_responses=result.provider_responses,
         )
 
 
@@ -132,10 +153,17 @@ def translate_errors() -> Iterator[None]:
         yield
     except LedgerNotFound as exc:
         raise HTTPException(404, str(exc)) from exc
-    except (TaxonomyConflict, TagRevisionConflict) as exc:
+    except (
+        TaxonomyConflict,
+        TagRevisionConflict,
+        TransferConflict,
+        TransactionNameConflict,
+    ) as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    except MigrationError as exc:
+        raise HTTPException(503, str(exc)) from exc
     except sqlite3.Error as exc:
         raise HTTPException(
             503, "Ledger storage is unavailable. Retry using the same file or import ID."
@@ -164,6 +192,7 @@ async def upload(
     response: Response,
     file: Annotated[UploadFile, File()],
     account_id: Annotated[str, Form(min_length=1, max_length=128)] = DEFAULT_ACCOUNT_ID,
+    detect_account: Annotated[bool, Form()] = False,
     taxonomy_id: Annotated[str | None, Form(max_length=128)] = None,
     classify: Annotated[bool, Form()] = True,
     max_batches: Annotated[int, Form(ge=1, le=14)] = 4,
@@ -188,7 +217,7 @@ async def upload(
             outcome = await run_in_threadpool(
                 service.upload,
                 raw,
-                account_id=account_id,
+                account_id=None if detect_account else account_id,
                 taxonomy_id=taxonomy_id,
                 decisions=links,
                 classify=classify,
@@ -235,6 +264,8 @@ def transactions(
     date_from: date | None = None,
     date_to: date | None = None,
     direction: Literal["income", "expense"] | None = None,
+    search: Annotated[str, Query(max_length=200)] = "",
+    sort: TransactionSort = "date_desc",
     transaction_id: Annotated[list[str] | None, Query(max_length=100)] = None,
 ) -> TransactionPage:
     with translate_errors():
@@ -248,4 +279,219 @@ def transactions(
             date_to=date_to,
             direction=direction,
             transaction_ids=transaction_id,
+            search=search,
+            sort=sort,
         )
+
+
+@router.get("/dashboard")
+def dashboard(
+    service: Service,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+    taxonomy_id: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    direction: Literal["income", "expense"] | None = None,
+    search: Annotated[str, Query(max_length=200)] = "",
+    category_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+    untagged: bool = False,
+    sort: TransactionSort = "date_desc",
+) -> DashboardView:
+    with translate_errors():
+        return service.dashboard(
+            taxonomy_id=taxonomy_id,
+            date_from=date_from,
+            date_to=date_to,
+            direction=direction,
+            search=search,
+            category_id=category_id,
+            untagged=untagged,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+
+
+@router.get("/transactions/{transaction_id}/category-context")
+def transaction_category_context(transaction_id: str, service: Service) -> ReviewCategoryContext:
+    with translate_errors():
+        return service.category_context(transaction_id)
+
+
+class TransactionNameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: Annotated[str, Field(strict=True, min_length=1, max_length=200)] | None
+    expected_revision: Annotated[int, Field(strict=True, ge=0, lt=9_007_199_254_740_991)]
+
+
+@router.put("/transactions/{transaction_id}/name")
+def rename_transaction(
+    transaction_id: str, body: TransactionNameRequest, service: Service
+) -> TransactionNameChange:
+    with translate_errors():
+        return service.rename_transaction(transaction_id, body.display_name, body.expected_revision)
+
+
+class TransferRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_internal_transfer: Annotated[bool, Field(strict=True)]
+    expected_revision: Annotated[int, Field(strict=True, ge=0, le=9_007_199_254_740_991)]
+
+
+@router.put("/transactions/{transaction_id}/transfer")
+def set_transfer(transaction_id: str, body: TransferRequest, service: Service) -> TransferChange:
+    with translate_errors():
+        return service.set_transfer(
+            transaction_id, body.is_internal_transfer, body.expected_revision
+        )
+
+
+@router.post("/transfer-changes/{batch_id}/undo")
+def undo_transfer(batch_id: str, service: Service) -> TransferChange:
+    with translate_errors():
+        return service.undo_transfer(batch_id)
+
+
+class IndividualTransferRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    transaction_id: Annotated[str, Field(min_length=1, max_length=128)]
+    value: Annotated[bool, Field(strict=True)]
+
+
+class ReviewEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    revision: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    category: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    transfer: Annotated[bool, Field(strict=True)] | None = None
+    transfers: Annotated[list[IndividualTransferRequest], Field(max_length=1000)] = []
+
+
+class ReviewSaveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    taxonomy_version: Annotated[str, Field(min_length=1, max_length=128)]
+    edits: Annotated[list[ReviewEditRequest], Field(min_length=1, max_length=100)]
+
+
+class ReviewClassifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    taxonomy_version: Annotated[str, Field(min_length=1, max_length=128)]
+    group_ids: Annotated[
+        list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]], Field(min_length=1, max_length=100)
+    ]
+    max_batches: Annotated[int, Field(strict=True, ge=1, le=4)] = 4
+
+
+class ReviewClassifyResponse(BaseModel):
+    selected_count: int
+    pending_count: int
+    classification: ClassificationResponse
+
+
+@router.post("/review/classify")
+def classify_review(body: ReviewClassifyRequest, service: Service) -> ReviewClassifyResponse:
+    with translate_errors():
+        scope, result = service.classify_review(
+            body.taxonomy_version, body.group_ids, max_batches=body.max_batches
+        )
+        classification = ClassificationResponse.from_result(result)
+        assert classification is not None
+        return ReviewClassifyResponse(
+            selected_count=scope.selected_count,
+            pending_count=scope.pending_count,
+            classification=classification,
+        )
+
+
+@router.get("/review/groups")
+def ledger_review_groups(
+    service: Service,
+    search: Annotated[str, Query(max_length=200)] = "",
+    direction: Literal["", "income", "expense"] = "",
+    category: Annotated[str, Query(max_length=200)] = "",
+    needs_review: bool = False,
+    unreviewed: bool = False,
+    accepted_from_ai: bool = False,
+    import_id: Annotated[str, Query(max_length=128)] = "",
+    account_id: Annotated[str, Query(max_length=128)] = "",
+    date_from: date | None = None,
+    date_to: date | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+    sort: ReviewSort = "group_size",
+) -> ReviewPage:
+    with translate_errors():
+        return service.review_groups(
+            search=search,
+            direction=direction,
+            category=category,
+            needs_review=needs_review,
+            unreviewed=unreviewed,
+            accepted_from_ai=accepted_from_ai,
+            import_id=import_id,
+            account_id=account_id,
+            date_from=date_from,
+            date_to=date_to,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+        )
+
+
+@router.get("/review/groups/{group_id}/transactions")
+def ledger_review_members(
+    group_id: str,
+    service: Service,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+    search: Annotated[str, Query(max_length=200)] = "",
+    sort: TransactionSort = "date_desc",
+) -> TransactionPage:
+    with translate_errors():
+        return service.review_members(group_id, limit, offset, search=search, sort=sort)
+
+
+@router.post("/review/changes")
+def ledger_review_save(body: ReviewSaveRequest, service: Service) -> ReviewSaved:
+    with translate_errors():
+        return service.save_review(
+            body.taxonomy_version,
+            [
+                ReviewEdit(
+                    e.id,
+                    e.revision,
+                    e.category,
+                    e.transfer,
+                    tuple((t.transaction_id, t.value) for t in e.transfers),
+                )
+                for e in body.edits
+            ],
+        )
+
+
+class ReviewAcceptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    taxonomy_version: Annotated[str, Field(min_length=1, max_length=128)]
+    import_id: Annotated[str, Field(min_length=1, max_length=128)]
+    digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+@router.get("/review/accept-preview")
+def ledger_review_accept_preview(
+    service: Service, import_id: Annotated[str, Query(min_length=1, max_length=128)]
+) -> AcceptPreview:
+    with translate_errors():
+        return service.review_accept_preview(import_id)
+
+
+@router.post("/review/accept")
+def ledger_review_accept(body: ReviewAcceptRequest, service: Service) -> ReviewSaved:
+    with translate_errors():
+        return service.accept_review(body.taxonomy_version, body.import_id, body.digest)
+
+
+@router.post("/review/changes/{batch_id}/undo")
+def ledger_review_undo(batch_id: str, service: Service) -> ReviewSaved:
+    with translate_errors():
+        return service.undo_review(batch_id)

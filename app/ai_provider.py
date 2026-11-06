@@ -1,11 +1,32 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import fields, replace
 
 from openai import OpenAI, OpenAIError
+from openai.types.responses import Response
 
 from app.categorizer import PROMPT_VERSION, CategorizationError, OpenAICategorizer, TokenUsage
+from app.classification_service import (
+    BatchAssignments,
+    ProviderFailure,
+    ProviderResponse,
+    diagnostic_id,
+    failure_response,
+)
 from app.taxonomy import CategoryDefinition, ClassifierVersion
+
+
+class _BatchUsage(TokenUsage):
+    """Capture only response metadata; the existing parser validates output text."""
+
+    response_id: str | None = None
+    request_id: str | None = None
+
+    def add_response(self, response: Response) -> None:
+        self.response_id = diagnostic_id(getattr(response, "id", None))
+        self.request_id = diagnostic_id(getattr(response, "_request_id", None))
+        super().add_response(response)
 
 
 class LedgerAIProvider:
@@ -30,13 +51,33 @@ class LedgerAIProvider:
         categories: Sequence[CategoryDefinition],
         usage: TokenUsage,
     ) -> dict[str, str]:
-        previous_calls = usage.api_calls
+        batch_usage = _BatchUsage()
         try:
-            return self._categorizer.categorize_batch(descriptions, categories, usage)
+            assignments = self._categorizer.categorize_batch(descriptions, categories, batch_usage)
+            return BatchAssignments(
+                assignments,
+                ProviderResponse(
+                    "success",
+                    self.classifier.model,
+                    response_id=batch_usage.response_id,
+                    request_id=batch_usage.request_id,
+                ),
+            )
+        except CategorizationError as exc:
+            response = failure_response(exc, self.classifier.model)
+            raise ProviderFailure(
+                replace(
+                    response,
+                    response_id=batch_usage.response_id,
+                    request_id=response.request_id or batch_usage.request_id,
+                )
+            ) from exc
         finally:
-            # Include failed attempts; token counts remain known-response counts.
-            if usage.api_calls == previous_calls:
-                usage.api_calls += 1
+            batch_usage.api_calls = max(1, batch_usage.api_calls)
+            for field in fields(TokenUsage):
+                setattr(
+                    usage, field.name, getattr(usage, field.name) + getattr(batch_usage, field.name)
+                )
 
     def close(self) -> None:
         if self._owns_client:

@@ -7,6 +7,7 @@ import {
   parseHistory,
   parseUpload,
   uploadLedger,
+  renameLedgerTransaction,
 } from "../src/lib/ledger-api.ts"
 
 const conflict = {
@@ -17,6 +18,8 @@ const conflict = {
     inserted_count: 0,
     reused_count: 0,
     already_imported: false,
+    account_id: "default",
+    account_created: false,
     conflicts: [{ row_number: 2, transaction_ids: ["existing"] }],
   },
   status: null,
@@ -36,6 +39,45 @@ const row = {
   tag_stale: true,
   tag: null,
 }
+
+test("transaction names are additive and rename requests carry revisions and explicit reset", async (t) => {
+  const legacy = { entries: [row], total: 1, limit: 50, offset: 0 }
+  assert.equal(parseHistory(legacy).entries[0].display_name, null)
+  assert.equal(parseHistory(legacy).entries[0].name_revision, 0)
+  const renamed = { ...row, display_name: "Weekly groceries", name_revision: 3 }
+  assert.equal(
+    parseHistory({ ...legacy, entries: [renamed] }).entries[0].display_name,
+    "Weekly groceries"
+  )
+  for (const invalid of [
+    { display_name: 1 },
+    { name_revision: -1 },
+    { name_revision: "3" },
+  ]) {
+    assert.throws(() =>
+      parseHistory({ ...legacy, entries: [{ ...renamed, ...invalid }] })
+    )
+  }
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "/api/ledger/transactions/transaction%2Fid/name")
+    assert.equal(init.method, "PUT")
+    assert.equal(typeof init.body, "string")
+    const payload: unknown = JSON.parse(String(init.body))
+    assert.deepEqual(payload, { display_name: null, expected_revision: 3 })
+    return new Response(
+      JSON.stringify({
+        transaction_id: "transaction/id",
+        display_name: null,
+        name_revision: 4,
+      })
+    )
+  })
+  assert.deepEqual(await renameLedgerTransaction("transaction/id", null, 3), {
+    transaction_id: "transaction/id",
+    display_name: null,
+    name_revision: 4,
+  })
+})
 
 test("history preserves decimal strings and rejects numeric amounts or unknown domain states", () => {
   const response = { entries: [row], total: 1, limit: 50, offset: 0 }
@@ -157,4 +199,38 @@ test("candidate lookup deduplicates IDs and uses bounded owner-scoped history pa
     entries.map((entry) => entry.id),
     ids
   )
+})
+
+test("history filters and group member search/sort travel to the server", async (t) => {
+  const { ledgerHistory, ledgerReviewMembers } =
+    await import("../src/lib/ledger-api.ts")
+  const urls: URL[] = []
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    urls.push(new URL(url, "http://local.invalid"))
+    return new Response(
+      JSON.stringify({ entries: [], total: 0, limit: 25, offset: 0 })
+    )
+  })
+  await ledgerHistory({
+    search: "Živila 100%_",
+    sort: "amount_asc",
+    direction: "expense",
+    offset: 25,
+  })
+  assert.equal(urls[0].pathname, "/api/ledger/transactions")
+  assert.equal(urls[0].searchParams.get("search"), "Živila 100%_")
+  assert.equal(urls[0].searchParams.get("sort"), "amount_asc")
+  assert.equal(urls[0].searchParams.get("direction"), "expense")
+  assert.equal(urls[0].searchParams.get("offset"), "25")
+  await ledgerReviewMembers("group/id", 0, {
+    search: "Weekly",
+    sort: "date_asc",
+  })
+  assert.equal(
+    urls[1].pathname,
+    "/api/ledger/review/groups/group%2Fid/transactions"
+  )
+  assert.equal(urls[1].searchParams.get("search"), "Weekly")
+  assert.equal(urls[1].searchParams.get("sort"), "date_asc")
+  assert.equal(urls[1].searchParams.has("direction"), false)
 })

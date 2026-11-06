@@ -5,6 +5,9 @@ from typing import Literal
 
 from app.tag_resolution import TagSource
 
+TransactionSort = Literal["date_desc", "date_asc", "amount_desc", "amount_asc"]
+ReviewSort = Literal["group_size", "date_desc", "date_asc", "amount_desc", "amount_asc"]
+
 
 class LedgerNotFound(ValueError):
     """A requested record is absent from the trusted owner scope."""
@@ -67,6 +70,10 @@ class TransactionView:
     counterparty: str | None
     tag: TransactionTagView | None
     tag_stale: bool
+    is_internal_transfer: bool
+    transfer_revision: int
+    display_name: str | None = None
+    name_revision: int = 0
 
 
 @dataclass(frozen=True)
@@ -75,3 +82,50 @@ class TransactionPage:
     total: int
     limit: int
     offset: int
+
+
+@dataclass(frozen=True)
+class CategoryTotal:
+    category_id: str | None
+    category_name: str
+    direction: Literal["income", "expense"]
+    amount: str
+    count: int
+
+
+@dataclass(frozen=True)
+class DashboardView:
+    transactions: TransactionPage
+    income: str
+    expenses: str
+    currency: Literal["EUR"]
+    categories: tuple[CategoryTotal, ...]
+
+
+class TransferConflict(ValueError):
+    """A transfer decision changed since the client read it."""
+
+
+class TransactionNameConflict(ValueError):
+    """A transaction name changed since the client read it."""
+
+
+@dataclass(frozen=True)
+class TransactionNameChange:
+    transaction_id: str
+    display_name: str | None
+    name_revision: int
+
+
+@dataclass(frozen=True)
+class TransferChange:
+    batch_id: str | None
+    transaction_id: str
+    is_internal_transfer: bool
+    transfer_revision: int
+
+
+@dataclass(frozen=True)
+class ReviewTaggingScope:
+    selected_count: int
+    pending_count: int

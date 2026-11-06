@@ -101,7 +101,7 @@ export function useLedgerUpload(onSaved: () => void) {
     }))
     try {
       const result = await uploadLedger(file, {
-        account_id: accountId || context.default_account_id,
+        ...(accountId ? { account_id: accountId } : { detect_account: true }),
         taxonomy_id: context.default_taxonomy_id,
         classify,
         max_batches: 4,
@@ -135,10 +135,14 @@ export function useLedgerUpload(onSaved: () => void) {
         setConflicts([])
         setDecisions({})
         setNotice(
-          result.imported.already_imported
+          (result.imported.already_imported
             ? "This CSV was already imported. No duplicate transactions were added."
-            : `Saved ${result.imported.inserted_count} new transactions; linked ${result.imported.reused_count} existing transactions.`
+            : `Saved ${result.imported.inserted_count} new transactions; linked ${result.imported.reused_count} existing transactions.`) +
+            (result.imported.account_created
+              ? " A new account was created from the file's account number."
+              : "")
         )
+        if (result.imported.account_created) setContextVersion((n) => n + 1)
         onSaved()
       } else {
         throw new Error(
@@ -189,7 +193,7 @@ export function useLedgerUpload(onSaved: () => void) {
     reloadContext: () => setContextVersion((n) => n + 1),
     file,
     selectFile,
-    accountId: accountId || context?.default_account_id || "",
+    accountId,
     selectAccount,
     classify,
     setClassify,

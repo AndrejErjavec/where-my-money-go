@@ -46,7 +46,7 @@ def import_csv(
     raw: bytes,
     *,
     owner_id: str,
-    account_id: str,
+    account_id: str | None,
     decisions: Mapping[int, str | None] | None = None,
 ) -> ImportResult:
     """Import within a trusted local scope. Owner IDs are not authorization.

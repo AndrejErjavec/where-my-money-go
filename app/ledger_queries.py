@@ -8,13 +8,39 @@ from datetime import date
 from app.ledger import LedgerStore
 from app.ledger_models import (
     AccountView,
+    CategoryTotal,
+    DashboardView,
     ImportStatus,
     LedgerNotFound,
     TransactionPage,
+    TransactionSort,
     TransactionTagView,
     TransactionView,
 )
 from app.taxonomy import ClassifierVersion, TaxonomySnapshot
+
+
+def decimal_amount(minor: int) -> str:
+    return f"{'-' if minor < 0 else ''}{abs(minor) // 100}.{abs(minor) % 100:02d}"
+
+
+class MagnitudeSum:
+    """Exact SQLite aggregate, including totals beyond SQLite's integer range."""
+
+    def __init__(self) -> None:
+        self.total = 0
+
+    def step(self, value: int) -> None:
+        self.total += abs(value)
+
+    def inverse(self, value: int) -> None:
+        self.total -= abs(value)
+
+    def value(self) -> str:
+        return str(self.total)
+
+    def finalize(self) -> str:
+        return self.value()
 
 
 class LedgerQueries:
@@ -196,6 +222,8 @@ class LedgerQueries:
         date_to: date | None = None,
         direction: str | None = None,
         transaction_ids: Sequence[str] | None = None,
+        search: str = "",
+        sort: TransactionSort = "date_desc",
     ) -> TransactionPage:
         if not 1 <= limit <= 100 or not 0 <= offset <= 1_000_000:
             raise ValueError("Invalid pagination bounds.")
@@ -235,27 +263,68 @@ class LedgerQueries:
                 where.append(f"t.id IN ({placeholders})" if transaction_ids else "0")
                 params.extend(transaction_ids)
             condition = " AND ".join(where)
-            total = db.execute(
-                f"SELECT COUNT(*) FROM transactions t WHERE {condition}", params
-            ).fetchone()[0]
-            joins, valid = self._tag_query(db)
-            rows = db.execute(
-                f"""SELECT t.*,a.account_number,g.category_id,g.source,g.reviewed,g.revision,
-                g.transaction_id AS tagged_id,c.name AS category_name,{valid} AS valid
-                FROM transactions t {joins} WHERE {condition}
-                ORDER BY t.transaction_date DESC,t.id DESC LIMIT ? OFFSET ?""",
-                (
-                    *self._tag_parameters(snapshot, classifier),
-                    snapshot.taxonomy_id,
-                    *params,
-                    limit,
-                    offset,
-                ),
-            ).fetchall()
+            query, parameters = self._projected_query(db, snapshot, classifier, condition, params)
+            query, parameters = self.search_transactions(db, query, parameters, search)
+            return self._page(db, query, parameters, limit, offset, sort)
+
+    def _projected_query(
+        self,
+        db: sqlite3.Connection,
+        snapshot: TaxonomySnapshot,
+        classifier: ClassifierVersion,
+        condition: str,
+        params: Sequence[str | int],
+    ) -> tuple[str, tuple[str | int, ...]]:
+        joins, valid = self._tag_query(db)
+        return (
+            f"""SELECT t.*,a.account_number,g.category_id,g.source,g.reviewed,g.revision,g.source_revision,
+            g.transaction_id AS tagged_id,c.name AS category_name,{valid} AS valid
+            FROM transactions t {joins} WHERE {condition}""",
+            (*self._tag_parameters(snapshot, classifier), snapshot.taxonomy_id, *params),
+        )
+
+    @staticmethod
+    def search_transactions(
+        db: sqlite3.Connection, query: str, params: Sequence[str | int], search: str
+    ) -> tuple[str, tuple[str | int, ...]]:
+        if len(search) > 200:
+            raise ValueError("Search may not exceed 200 characters.")
+        if not search.strip():
+            return query, tuple(params)
+        db.create_function("casefold", 1, lambda value: (value or "").casefold())
+        return (
+            f"SELECT * FROM ({query}) WHERE instr(casefold(namen),?)>0 "
+            "OR instr(casefold(counterparty),?)>0 OR instr(casefold(display_name),?)>0",
+            (*params, *([search.strip().casefold()] * 3)),
+        )
+
+    def _page(
+        self,
+        db: sqlite3.Connection,
+        query: str,
+        params: Sequence[str | int],
+        limit: int,
+        offset: int,
+        sort: TransactionSort = "date_desc",
+    ) -> TransactionPage:
+        order = {
+            "date_desc": "transaction_date DESC,id DESC",
+            "date_asc": "transaction_date ASC NULLS LAST,id DESC",
+            "amount_desc": "amount_minor DESC,transaction_date DESC,id DESC",
+            "amount_asc": "amount_minor ASC,transaction_date DESC,id DESC",
+        }.get(sort)
+        if order is None:
+            raise ValueError("Invalid transaction sort.")
+        total = db.execute(f"SELECT COUNT(*) FROM ({query})", params).fetchone()[0]
+        rows = db.execute(
+            f"""SELECT * FROM ({query})
+            ORDER BY {order} LIMIT ? OFFSET ?""",
+            (*params, limit, offset),
+        ).fetchall()
         entries = []
         for row in rows:
             minor = row["amount_minor"]
-            amount = f"{'-' if minor < 0 else ''}{abs(minor) // 100}.{abs(minor) % 100:02d}"
+            amount = decimal_amount(minor)
             tag = (
                 TransactionTagView(
                     row["category_id"],
@@ -281,6 +350,93 @@ class LedgerQueries:
                     row["counterparty"],
                     tag,
                     row["tagged_id"] is not None and not bool(row["valid"]),
+                    bool(row["is_internal_transfer"]),
+                    row["transfer_revision"],
+                    row["display_name"],
+                    row["name_revision"],
                 )
             )
         return TransactionPage(tuple(entries), total, limit, offset)
+
+    def dashboard(
+        self,
+        owner_id: str,
+        snapshot: TaxonomySnapshot,
+        classifier: ClassifierVersion,
+        *,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        direction: str | None = None,
+        search: str = "",
+        category_id: str | None = None,
+        untagged: bool = False,
+        sort: TransactionSort = "date_desc",
+        limit: int = 25,
+        offset: int = 0,
+    ) -> DashboardView:
+        if not 1 <= limit <= 100 or not 0 <= offset <= 1_000_000:
+            raise ValueError("Invalid pagination bounds.")
+        if date_from and date_to and date_from > date_to:
+            raise ValueError("date_from must not be later than date_to.")
+        if direction not in (None, "income", "expense"):
+            raise ValueError("Invalid transaction direction.")
+        if len(search) > 200:
+            raise ValueError("Search must be at most 200 characters.")
+        if category_id is not None and untagged:
+            raise ValueError("Choose a category or untagged, not both.")
+        if category_id is not None and category_id not in {c.id for c in snapshot.categories}:
+            raise LedgerNotFound("Category not found in this taxonomy.")
+        with closing(self.ledger.connect()) as db:
+            db.execute("BEGIN")
+            where = ["t.owner_id=?"]
+            params: list[str | int] = [owner_id]
+            if direction is not None:
+                where.append("t.direction=?")
+                params.append(direction)
+            if date_from:
+                where.append("t.transaction_date>=?")
+                params.append(date_from.isoformat())
+            if date_to:
+                where.append("t.transaction_date<=?")
+                params.append(date_to.isoformat())
+            query, parameters = self._projected_query(
+                db, snapshot, classifier, " AND ".join(where), params
+            )
+            query, parameters = self.search_transactions(db, query, parameters, search)
+            if category_id is not None:
+                query = f"SELECT * FROM ({query}) WHERE valid AND category_id=?"
+                parameters = (*parameters, category_id)
+            elif untagged:
+                query = f"SELECT * FROM ({query}) WHERE NOT COALESCE(valid,0)"
+            page = self._page(db, query, parameters, limit, offset, sort)
+            # Window aggregates also support ordinary GROUP BY aggregation. This
+            # registration accepts text results without the integer-only stub
+            # for create_aggregate in the installed Python type definitions.
+            db.create_window_function("sum_magnitudes", 1, MagnitudeSum)
+            groups = db.execute(
+                f"""SELECT CASE WHEN valid THEN category_id END AS effective_id,
+                CASE WHEN valid THEN category_name ELSE 'Untagged' END AS effective_name,
+                direction, sum_magnitudes(amount_minor) AS minor,COUNT(*) AS count
+                FROM ({query}) WHERE is_internal_transfer=0
+                GROUP BY effective_id,effective_name,direction
+                ORDER BY effective_name,effective_id,direction""",
+                parameters,
+            ).fetchall()
+            income = sum(int(row["minor"]) for row in groups if row["direction"] == "income")
+            expenses = sum(int(row["minor"]) for row in groups if row["direction"] == "expense")
+            return DashboardView(
+                page,
+                decimal_amount(income),
+                decimal_amount(expenses),
+                "EUR",
+                tuple(
+                    CategoryTotal(
+                        row["effective_id"],
+                        row["effective_name"],
+                        row["direction"],
+                        decimal_amount(int(row["minor"])),
+                        row["count"],
+                    )
+                    for row in sorted(groups, key=lambda row: -int(row["minor"]))
+                ),
+            )

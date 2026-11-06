@@ -1,0 +1,24 @@
+# Allowlist: private data, secrets, local environments and build output never
+# enter the build context. Frontend inputs are explicit for the same reason.
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!.python-version
+!app/
+app/**
+!app/*.py
+!app/migrations/
+!app/migrations/*.py
+!app/migrations/*.sql
+!frontend/
+frontend/**
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/tsconfig*.json
+!frontend/vite.config.ts
+!frontend/src/
+!frontend/src/**
+!frontend/public/
+!frontend/public/**

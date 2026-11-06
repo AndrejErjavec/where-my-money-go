@@ -37,19 +37,33 @@ class ImportResult:
     reused_count: int = 0
     already_imported: bool = False
     conflicts: tuple[DuplicateCandidate, ...] = ()
+    account_id: str | None = None
+    account_created: bool = False
 
 
 def plan_import(
     rows: Sequence[PreparedTransaction],
     candidates: Mapping[str, tuple[str, ...]],
     decisions: Mapping[int, str | None],
+    *,
+    review_fingerprints: frozenset[str] = frozenset(),
 ) -> tuple[tuple[DuplicateCandidate, ...], dict[int, str | None]]:
-    """None explicitly means a new event; a supplied ID links one existing event."""
+    """Reuse each candidate once, preserving excess incoming occurrences.
+
+    Explicit choices take precedence over automatic links. Historical candidates
+    without a value date still require review because their full key is unknown.
+    """
     if set(decisions) - {row.transaction.row_number for row in rows}:
         raise ValueError("Duplicate decisions reference rows outside this upload.")
     conflicts = []
     targets: dict[int, str | None] = {}
     linked_ids: set[str] = set()
+    for target in decisions.values():
+        if target is not None:
+            if target in linked_ids:
+                raise ValueError("An existing transaction may only be linked once per import.")
+            linked_ids.add(target)
+    available = {fingerprint: iter(matches) for fingerprint, matches in candidates.items()}
     for row in rows:
         row_number = row.transaction.row_number
         matches = candidates[row.fingerprint]
@@ -64,12 +78,14 @@ def plan_import(
                     raise ValueError(
                         "Selected transaction is not a current candidate for this row."
                     )
-                if target in linked_ids:
-                    raise ValueError("An existing transaction may only be linked once per import.")
-                linked_ids.add(target)
             targets[row_number] = target
-        elif matches:
+        elif matches and row.fingerprint in review_fingerprints:
             conflicts.append(DuplicateCandidate(row_number, matches))
         else:
-            targets[row_number] = None
+            target = next(
+                (match for match in available[row.fingerprint] if match not in linked_ids), None
+            )
+            targets[row_number] = target
+            if target is not None:
+                linked_ids.add(target)
     return tuple(conflicts), targets

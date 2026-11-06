@@ -58,6 +58,25 @@ export function parseImportStatus(value: unknown) {
     ]),
   }
 }
+function parseProviderResponse(value: unknown) {
+  return {
+    status: choice(field(value, "status"), ["success", "error"]),
+    model: text(field(value, "model")),
+    response_id: nullableText(field(value, "response_id")),
+    request_id: nullableText(field(value, "request_id")),
+    http_status:
+      field(value, "http_status") === null
+        ? null
+        : count(field(value, "http_status")),
+    error_type: nullableText(field(value, "error_type")),
+    error: nullableText(field(value, "error")),
+    items: list(field(value, "items"), (item) => ({
+      id: text(field(item, "id")),
+      namen: text(field(item, "namen")),
+      category: text(field(item, "category")),
+    })),
+  }
+}
 function parseClassification(value: unknown) {
   if (value === null) return null
   return {
@@ -74,6 +93,10 @@ function parseClassification(value: unknown) {
     descriptions_sent: count(field(value, "descriptions_sent")),
     estimated_cost_usd: nullableText(field(value, "estimated_cost_usd")),
     error: nullableText(field(value, "error")),
+    provider_responses:
+      field(value, "provider_responses") === undefined
+        ? []
+        : list(field(value, "provider_responses"), parseProviderResponse),
   }
 }
 export function parseUpload(value: unknown) {
@@ -87,6 +110,8 @@ export function parseUpload(value: unknown) {
       inserted_count: count(field(imported, "inserted_count")),
       reused_count: count(field(imported, "reused_count")),
       already_imported: flag(field(imported, "already_imported")),
+      account_id: nullableText(field(imported, "account_id")),
+      account_created: flag(field(imported, "account_created")),
       conflicts: list(field(imported, "conflicts"), (item) => ({
         row_number: count(field(item, "row_number")),
         transaction_ids: list(field(item, "transaction_ids"), text),
@@ -113,8 +138,24 @@ export function parseHistory(value: unknown) {
         amount: money(field(row, "amount")),
         currency: choice(field(row, "currency"), ["EUR"]),
         namen: text(field(row, "namen")),
+        display_name:
+          field(row, "display_name") === undefined
+            ? null
+            : nullableText(field(row, "display_name")),
+        name_revision:
+          field(row, "name_revision") === undefined
+            ? 0
+            : count(field(row, "name_revision")),
         counterparty: nullableText(field(row, "counterparty")),
         tag_stale: flag(field(row, "tag_stale")),
+        is_internal_transfer:
+          field(row, "is_internal_transfer") === undefined
+            ? false
+            : flag(field(row, "is_internal_transfer")),
+        transfer_revision:
+          field(row, "transfer_revision") === undefined
+            ? 0
+            : count(field(row, "transfer_revision")),
         tag:
           tag === null
             ? null
@@ -134,6 +175,48 @@ export function parseHistory(value: unknown) {
       }
     }),
   }
+}
+function magnitude(value: unknown): string {
+  const amount = money(value)
+  if (amount.startsWith("-")) throw new Error("Invalid dashboard amount.")
+  return amount
+}
+export function parseDashboard(value: unknown) {
+  return {
+    transactions: parseHistory(field(value, "transactions")),
+    income: magnitude(field(value, "income")),
+    expenses: magnitude(field(value, "expenses")),
+    currency: choice(field(value, "currency"), ["EUR"]),
+    categories: list(field(value, "categories"), (item) => ({
+      category_id: nullableText(field(item, "category_id")),
+      category_name: text(field(item, "category_name")),
+      direction: choice(field(item, "direction"), ["income", "expense"]),
+      amount: magnitude(field(item, "amount")),
+      count: count(field(item, "count")),
+    })),
+  }
+}
+export type LedgerDashboard = ReturnType<typeof parseDashboard>
+export type TransactionSort =
+  "date_desc" | "date_asc" | "amount_desc" | "amount_asc"
+export type ReviewSort = TransactionSort | "group_size"
+export interface DashboardOptions {
+  direction?: "income" | "expense"
+  date_from?: string
+  date_to?: string
+  search?: string
+  category_id?: string
+  untagged?: boolean
+  sort?: TransactionSort
+  limit?: number
+  offset?: number
+}
+export function ledgerDashboard(options: DashboardOptions = {}) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined) query.set(key, String(value))
+  }
+  return request(`/dashboard?${query}`, parseDashboard)
 }
 function parseContext(value: unknown) {
   return {
@@ -181,6 +264,8 @@ export interface ClassificationOptions {
 }
 export interface UploadOptions extends ClassificationOptions {
   account_id?: string
+  /** Pick or create the account from the file's account number. */
+  detect_account?: boolean
   decisions?: DuplicateDecision[]
 }
 export interface HistoryOptions {
@@ -191,6 +276,8 @@ export interface HistoryOptions {
   date_from?: string
   date_to?: string
   direction?: "income" | "expense"
+  search?: string
+  sort?: TransactionSort
   limit?: number
   offset?: number
 }
@@ -284,3 +371,235 @@ export async function ledgerCandidates(
   }
   return entries
 }
+
+export function renameLedgerTransaction(
+  id: string,
+  name: string | null,
+  revision: number
+) {
+  return request(
+    `/transactions/${encodeURIComponent(id)}/name`,
+    (value) => ({
+      transaction_id: text(field(value, "transaction_id")),
+      display_name: nullableText(field(value, "display_name")),
+      name_revision: count(field(value, "name_revision")),
+    }),
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ display_name: name, expected_revision: revision }),
+    }
+  )
+}
+
+function parseTransferChange(value: unknown) {
+  return {
+    batch_id: nullableText(field(value, "batch_id")),
+    transaction_id: text(field(value, "transaction_id")),
+    is_internal_transfer: flag(field(value, "is_internal_transfer")),
+    transfer_revision: count(field(value, "transfer_revision")),
+  }
+}
+export function setLedgerTransfer(
+  id: string,
+  value: boolean,
+  revision: number
+) {
+  return request(
+    `/transactions/${encodeURIComponent(id)}/transfer`,
+    parseTransferChange,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        is_internal_transfer: value,
+        expected_revision: revision,
+      }),
+    }
+  )
+}
+export function undoLedgerTransfer(batchId: string) {
+  return request(
+    `/transfer-changes/${encodeURIComponent(batchId)}/undo`,
+    parseTransferChange,
+    {
+      method: "POST",
+    }
+  )
+}
+
+function parseLedgerReviewGroup(row: unknown) {
+  return {
+    id: text(field(row, "id")),
+    namen: text(field(row, "namen")),
+    direction: choice(field(row, "direction"), ["income", "expense"]),
+    counterparty: nullableText(field(row, "counterparty")),
+    category: nullableText(field(row, "category")),
+    transfer:
+      field(row, "transfer") === null ? null : flag(field(row, "transfer")),
+    reviewed: flag(field(row, "reviewed")),
+    needs_review: flag(field(row, "needs_review")),
+    accepted_from_ai: flag(field(row, "accepted_from_ai")),
+    untagged_count:
+      field(row, "untagged_count") === undefined
+        ? 0
+        : count(field(row, "untagged_count")),
+    count: count(field(row, "count")),
+    revision: text(field(row, "revision")),
+  }
+}
+
+export function parseLedgerReview(value: unknown) {
+  return {
+    total: count(field(value, "total")),
+    limit: count(field(value, "limit")),
+    offset: count(field(value, "offset")),
+    categories: list(field(value, "categories"), text),
+    taxonomy_version: text(field(value, "taxonomy_version")),
+    accounts: list(field(value, "accounts"), (account) => ({
+      id: text(field(account, "id")),
+      name: text(field(account, "name")),
+      currency: choice(field(account, "currency"), ["EUR"]),
+      account_number: nullableText(field(account, "account_number")),
+    })),
+    entries: list(field(value, "entries"), parseLedgerReviewGroup),
+  }
+}
+export type LedgerReviewPage = ReturnType<typeof parseLedgerReview>
+export type LedgerReviewGroup = LedgerReviewPage["entries"][number]
+export interface LedgerReviewEdit {
+  id: string
+  revision: string
+  category?: string
+  transfer?: boolean
+  transfers?: { transaction_id: string; value: boolean }[]
+}
+export function ledgerReviewGroups(
+  options: {
+    search?: string
+    direction?: string
+    category?: string
+    needs_review?: boolean
+    unreviewed?: boolean
+    import_id?: string
+    account_id?: string
+    date_from?: string
+    date_to?: string
+    offset?: number
+    sort?: ReviewSort
+  } = {}
+) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined && value !== "") query.set(key, String(value))
+  }
+  return request(`/review/groups?${query}`, parseLedgerReview)
+}
+export function parseReviewTagging(value: unknown) {
+  const classification = parseClassification(field(value, "classification"))
+  if (!classification) throw new Error("Missing tagging result.")
+  return {
+    selected_count: count(field(value, "selected_count")),
+    pending_count: count(field(value, "pending_count")),
+    classification,
+  }
+}
+export function classifyLedgerReview(
+  taxonomyVersion: string,
+  groupIds: string[]
+) {
+  return request("/review/classify", parseReviewTagging, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      taxonomy_version: taxonomyVersion,
+      group_ids: groupIds,
+      max_batches: 4,
+    }),
+  })
+}
+export function ledgerReviewMembers(
+  id: string,
+  offset = 0,
+  options: { search?: string; sort?: TransactionSort } = {}
+) {
+  const query = new URLSearchParams({ limit: "25", offset: String(offset) })
+  if (options.search) query.set("search", options.search)
+  if (options.sort) query.set("sort", options.sort)
+  return request(
+    `/review/groups/${encodeURIComponent(id)}/transactions?${query}`,
+    parseHistory
+  )
+}
+function parseReviewSaved(value: unknown) {
+  return {
+    batch_id: text(field(value, "batch_id")),
+    saved: count(field(value, "saved")),
+  }
+}
+export function saveLedgerReview(
+  taxonomyVersion: string,
+  edits: LedgerReviewEdit[]
+) {
+  return request("/review/changes", parseReviewSaved, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ taxonomy_version: taxonomyVersion, edits }),
+  })
+}
+export function parseAcceptPreview(value: unknown) {
+  return {
+    groups: count(field(value, "groups")),
+    transactions: count(field(value, "transactions")),
+    left_for_review: count(field(value, "left_for_review")),
+    digest: text(field(value, "digest")),
+    taxonomy_version: text(field(value, "taxonomy_version")),
+    categories: list(field(value, "categories"), (item) => ({
+      category: text(field(item, "category")),
+      groups: count(field(item, "groups")),
+      transactions: count(field(item, "transactions")),
+    })),
+  }
+}
+export type LedgerAcceptPreview = ReturnType<typeof parseAcceptPreview>
+export function ledgerAcceptPreview(importId: string) {
+  return request(
+    `/review/accept-preview?${new URLSearchParams({ import_id: importId })}`,
+    parseAcceptPreview
+  )
+}
+export function acceptLedgerSuggestions(
+  importId: string,
+  preview: LedgerAcceptPreview
+) {
+  return request("/review/accept", parseReviewSaved, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      taxonomy_version: preview.taxonomy_version,
+      import_id: importId,
+      digest: preview.digest,
+    }),
+  })
+}
+export function undoLedgerReview(id: string) {
+  return request(
+    `/review/changes/${encodeURIComponent(id)}/undo`,
+    parseReviewSaved,
+    { method: "POST" }
+  )
+}
+
+export function ledgerCategoryContext(id: string) {
+  return request(
+    `/transactions/${encodeURIComponent(id)}/category-context`,
+    (value) => ({
+      group: parseLedgerReviewGroup(field(value, "group")),
+      categories: list(field(value, "categories"), text),
+      taxonomy_version: text(field(value, "taxonomy_version")),
+    })
+  )
+}
+export type LedgerCategoryContext = Awaited<
+  ReturnType<typeof ledgerCategoryContext>
+>

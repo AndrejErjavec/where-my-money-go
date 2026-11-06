@@ -342,132 +342,148 @@ class TagStore:
             raise ValueError("Expected revisions must cover the complete selected batch.")
         with closing(self.ledger.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            snapshot = self._snapshot(db, owner_id, version_id)
-            current_revision = db.execute(
-                "SELECT current_revision FROM taxonomies WHERE owner_id=? AND id=?",
-                (owner_id, snapshot.taxonomy_id),
-            ).fetchone()["current_revision"]
-            if snapshot.revision != current_revision:
-                raise TaxonomyConflict("Resolve tags using the current taxonomy revision.")
-            transactions: dict[str, sqlite3.Row] = {}
-            overrides: dict[str, sqlite3.Row] = {}
-            existing: dict[str, sqlite3.Row] = {}
-            for start in range(0, len(transaction_ids), 400):
-                chunk = transaction_ids[start : start + 400]
-                placeholders = ",".join("?" for _ in chunk)
-                for row in db.execute(
-                    f"SELECT * FROM transactions WHERE owner_id=? AND id IN ({placeholders})",
-                    (owner_id, *chunk),
-                ):
-                    transactions[row["id"]] = row
-                for row in db.execute(
-                    f"SELECT * FROM transaction_overrides WHERE owner_id=? AND taxonomy_id=? AND transaction_id IN ({placeholders})",
-                    (owner_id, snapshot.taxonomy_id, *chunk),
-                ):
-                    overrides[row["transaction_id"]] = row
-                for row in db.execute(
-                    f"SELECT * FROM transaction_tags WHERE owner_id=? AND taxonomy_id=? AND transaction_id IN ({placeholders})",
-                    (owner_id, snapshot.taxonomy_id, *chunk),
-                ):
-                    existing[row["transaction_id"]] = row
-            if len(transactions) != len(transaction_ids):
-                raise ValueError("Transaction not found in the current owner scope.")
-            if expected_revisions is not None:
-                for transaction_id in transaction_ids:
-                    previous = existing.get(transaction_id)
-                    revision = previous["revision"] if previous else 0
-                    if expected_revisions[transaction_id] != revision:
-                        raise TagRevisionConflict(
-                            "Stored tags changed while classification was running."
-                        )
-            by_name = {category.definition.name: category.id for category in snapshot.categories}
-            by_id = {category.id: category.definition.name for category in snapshot.categories}
-            suggestions = self._lookup(
-                db, owner_id, snapshot, [row["namen"] for row in transactions.values()], classifier
+            return self.resolve_in_transaction(
+                db, owner_id, version_id, transaction_ids, classifier, expected_revisions
             )
-            exact, broad = self._legacy_decisions(db, owner_id, list(transactions.values()))
-            exact = self._bind_legacy_categories(db, owner_id, snapshot, exact)
-            broad = self._bind_legacy_categories(db, owner_id, snapshot, broad)
-            resolved = []
+
+    def resolve_in_transaction(
+        self,
+        db: sqlite3.Connection,
+        owner_id: str,
+        version_id: str,
+        transaction_ids: Sequence[str],
+        classifier: ClassifierVersion,
+        expected_revisions: Mapping[str, int] | None = None,
+    ) -> tuple[ResolvedTag, ...]:
+        """Resolve inside a caller-owned atomic manual-review operation."""
+        if not db.in_transaction:
+            raise ValueError("Tag resolution requires an active transaction.")
+        if len(transaction_ids) > 1000 or len(set(transaction_ids)) != len(transaction_ids):
+            raise ValueError("Select at most 1,000 distinct transaction IDs per batch.")
+        snapshot = self._snapshot(db, owner_id, version_id)
+        current_revision = db.execute(
+            "SELECT current_revision FROM taxonomies WHERE owner_id=? AND id=?",
+            (owner_id, snapshot.taxonomy_id),
+        ).fetchone()["current_revision"]
+        if snapshot.revision != current_revision:
+            raise TaxonomyConflict("Resolve tags using the current taxonomy revision.")
+        transactions: dict[str, sqlite3.Row] = {}
+        overrides: dict[str, sqlite3.Row] = {}
+        existing: dict[str, sqlite3.Row] = {}
+        for start in range(0, len(transaction_ids), 400):
+            chunk = transaction_ids[start : start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            for row in db.execute(
+                f"SELECT * FROM transactions WHERE owner_id=? AND id IN ({placeholders})",
+                (owner_id, *chunk),
+            ):
+                transactions[row["id"]] = row
+            for row in db.execute(
+                f"SELECT * FROM transaction_overrides WHERE owner_id=? AND taxonomy_id=? AND transaction_id IN ({placeholders})",
+                (owner_id, snapshot.taxonomy_id, *chunk),
+            ):
+                overrides[row["transaction_id"]] = row
+            for row in db.execute(
+                f"SELECT * FROM transaction_tags WHERE owner_id=? AND taxonomy_id=? AND transaction_id IN ({placeholders})",
+                (owner_id, snapshot.taxonomy_id, *chunk),
+            ):
+                existing[row["transaction_id"]] = row
+        if len(transactions) != len(transaction_ids):
+            raise ValueError("Transaction not found in the current owner scope.")
+        if expected_revisions is not None:
             for transaction_id in transaction_ids:
-                transaction = transactions[transaction_id]
-                override = overrides.get(transaction_id)
-                override_name = by_id.get(override["category_id"]) if override else None
-                suggestion = suggestions.get(transaction["namen"])
-                decision = resolve_tag(
-                    set(by_name),
-                    override=(
-                        TagDecision(
-                            override_name,
-                            "override",
-                            bool(override["reviewed"]),
-                            transaction_id,
-                            str(override["revision"]),
-                        )
-                        if override is not None and override_name is not None
-                        else None
-                    ),
-                    exact=exact.get(
-                        group_id(
-                            transaction["namen"],
-                            transaction["direction"],
-                            transaction["counterparty"] or "",
-                        )
-                    ),
-                    broad=broad.get(transaction["description_key"]),
-                    suggestion=TagDecision(suggestion.category_name, "ai", source_id=suggestion.id)
-                    if suggestion
-                    else None,
-                ) or TagDecision("Unknown", "unknown")
-                category_id = by_name[decision.category]
-                metadata = classifier if decision.source == "ai" else None
-                data = (
-                    transaction["account_id"],
-                    version_id,
-                    category_id,
-                    decision.source,
-                    int(decision.reviewed),
-                    decision.source_id,
-                    decision.source_revision,
-                    metadata.model if metadata else None,
-                    metadata.prompt_version if metadata else None,
-                    metadata.normalization_version if metadata else None,
-                )
                 previous = existing.get(transaction_id)
-                columns = (
-                    "account_id",
-                    "version_id",
-                    "category_id",
-                    "source",
-                    "reviewed",
-                    "source_id",
-                    "source_revision",
-                    "model",
-                    "prompt_version",
-                    "normalization_version",
-                )
                 revision = previous["revision"] if previous else 0
-                if previous is None or tuple(previous[column] for column in columns) != data:
-                    revision += 1
-                    db.execute(
-                        """INSERT INTO transaction_tags
-                        (owner_id,taxonomy_id,transaction_id,account_id,version_id,category_id,source,reviewed,source_id,source_revision,model,prompt_version,normalization_version,revision)
-                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                        ON CONFLICT(owner_id,taxonomy_id,transaction_id) DO UPDATE SET
-                        account_id=excluded.account_id, version_id=excluded.version_id,
-                        category_id=excluded.category_id, source=excluded.source, reviewed=excluded.reviewed,
-                        source_id=excluded.source_id, source_revision=excluded.source_revision,
-                        model=excluded.model, prompt_version=excluded.prompt_version,
-                        normalization_version=excluded.normalization_version, revision=excluded.revision,
-                        resolved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')""",
-                        (owner_id, snapshot.taxonomy_id, transaction_id, *data, revision),
+                if expected_revisions[transaction_id] != revision:
+                    raise TagRevisionConflict(
+                        "Stored tags changed while classification was running."
                     )
-                resolved.append(
-                    ResolvedTag(
-                        transaction_id, version_id, category_id, decision, revision, metadata
+        by_name = {category.definition.name: category.id for category in snapshot.categories}
+        by_id = {category.id: category.definition.name for category in snapshot.categories}
+        suggestions = self._lookup(
+            db, owner_id, snapshot, [row["namen"] for row in transactions.values()], classifier
+        )
+        exact, broad = self._legacy_decisions(db, owner_id, list(transactions.values()))
+        exact = self._bind_legacy_categories(db, owner_id, snapshot, exact)
+        broad = self._bind_legacy_categories(db, owner_id, snapshot, broad)
+        resolved = []
+        for transaction_id in transaction_ids:
+            transaction = transactions[transaction_id]
+            override = overrides.get(transaction_id)
+            override_name = by_id.get(override["category_id"]) if override else None
+            suggestion = suggestions.get(transaction["namen"])
+            decision = resolve_tag(
+                set(by_name),
+                override=(
+                    TagDecision(
+                        override_name,
+                        "override",
+                        bool(override["reviewed"]),
+                        transaction_id,
+                        str(override["revision"]),
                     )
+                    if override is not None and override_name is not None
+                    else None
+                ),
+                exact=exact.get(
+                    group_id(
+                        transaction["namen"],
+                        transaction["direction"],
+                        transaction["counterparty"] or "",
+                    )
+                ),
+                broad=broad.get(transaction["description_key"]),
+                suggestion=TagDecision(suggestion.category_name, "ai", source_id=suggestion.id)
+                if suggestion
+                else None,
+            ) or TagDecision("Unknown", "unknown")
+            category_id = by_name[decision.category]
+            metadata = classifier if decision.source == "ai" else None
+            data = (
+                transaction["account_id"],
+                version_id,
+                category_id,
+                decision.source,
+                int(decision.reviewed),
+                decision.source_id,
+                decision.source_revision,
+                metadata.model if metadata else None,
+                metadata.prompt_version if metadata else None,
+                metadata.normalization_version if metadata else None,
+            )
+            previous = existing.get(transaction_id)
+            columns = (
+                "account_id",
+                "version_id",
+                "category_id",
+                "source",
+                "reviewed",
+                "source_id",
+                "source_revision",
+                "model",
+                "prompt_version",
+                "normalization_version",
+            )
+            revision = previous["revision"] if previous else 0
+            if previous is None or tuple(previous[column] for column in columns) != data:
+                revision += 1
+                db.execute(
+                    """INSERT INTO transaction_tags
+                    (owner_id,taxonomy_id,transaction_id,account_id,version_id,category_id,source,reviewed,source_id,source_revision,model,prompt_version,normalization_version,revision)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(owner_id,taxonomy_id,transaction_id) DO UPDATE SET
+                    account_id=excluded.account_id, version_id=excluded.version_id,
+                    category_id=excluded.category_id, source=excluded.source, reviewed=excluded.reviewed,
+                    source_id=excluded.source_id, source_revision=excluded.source_revision,
+                    model=excluded.model, prompt_version=excluded.prompt_version,
+                    normalization_version=excluded.normalization_version, revision=excluded.revision,
+                    resolved_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')""",
+                    (owner_id, snapshot.taxonomy_id, transaction_id, *data, revision),
                 )
-            return tuple(resolved)
+            resolved.append(
+                ResolvedTag(transaction_id, version_id, category_id, decision, revision, metadata)
+            )
+        return tuple(resolved)
 
     def _bind_legacy_categories(
         self,

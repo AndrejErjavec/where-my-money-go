@@ -1,0 +1,40 @@
+name: Container
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  container:
+    name: Build and smoke-test container
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate Compose configuration
+        run: docker compose config --quiet
+      - name: Build production image
+        run: docker build --pull --tag transaction-categorizer:ci .
+      - name: Verify assets, synthetic import, and persistence across recreation
+        run: python3 deploy/container_smoke.py transaction-categorizer:ci
+      - name: Export image
+        if: github.event_name != 'pull_request'
+        run: docker save transaction-categorizer:ci | gzip > container-image.tar.gz
+      - name: Upload tested image
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: container-${{ github.sha }}
+          path: container-image.tar.gz
+          if-no-files-found: error
+          retention-days: 7

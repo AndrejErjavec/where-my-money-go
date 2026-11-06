@@ -38,8 +38,9 @@ class ImportTests(unittest.TestCase):
                 for table in ("transactions", "imports", "import_rows")
             )
 
-    def candidate_id(self, result, index=0):
-        return result.conflicts[index].transaction_ids[0]
+    def transaction_id(self, namen="SHOP"):
+        with closing(self.store.connect()) as db:
+            return db.execute("SELECT id FROM transactions WHERE namen=?", (namen,)).fetchone()[0]
 
     def test_account_binding_mismatch_and_mixed_accounts_are_atomic(self):
         self.ingest(SHOP)
@@ -62,7 +63,7 @@ class ImportTests(unittest.TestCase):
             return import_csv(self.store, raw.encode(), owner_id="local", account_id="default")
 
         upload("9.4.2026", "12.4.2026")
-        self.assertEqual(upload("9.4.2026", "13.4.2026").status, "needs_review")
+        self.assertEqual(upload("9.4.2026", "13.4.2026").reused_count, 1)
         self.assertEqual(upload("10.4.2026", "12.4.2026").inserted_count, 1)
 
     def test_import_persists_complete_rows_and_exact_values(self):
@@ -116,36 +117,46 @@ class ImportTests(unittest.TestCase):
             )
         self.assertEqual(self.counts(), (0, 0, 0))
 
-    def test_overlap_requires_review_and_commits_nothing_even_for_new_rows(self):
+    def test_overlap_automatically_links_existing_and_inserts_new_rows(self):
         self.ingest(SHOP)
         result = self.ingest(CAFE + SHOP)
-        self.assertEqual(result.status, "needs_review")
-        self.assertIsNone(result.import_id)
-        self.assertEqual(result.conflicts[0].row_number, 3)
-        self.assertEqual(self.counts(), (1, 1, 1))
-        # New transactions with identical values are deliberately allowed after review.
-        completed = self.ingest(CAFE + SHOP, decisions={3: None})
-        self.assertEqual((completed.inserted_count, completed.reused_count), (2, 0))
-        self.assertEqual(self.counts(), (3, 2, 3))
+        self.assertEqual(result.status, "completed")
+        self.assertEqual((result.inserted_count, result.reused_count), (1, 1))
+        self.assertEqual(result.conflicts, ())
+        self.assertEqual(self.counts(), (2, 2, 3))
 
-    def test_review_can_link_an_existing_event_and_keep_additional_occurrences(self):
+    def test_automatic_matching_preserves_excess_occurrences_and_reordered_exports(self):
         self.ingest(SHOP)
-        preview = self.ingest(SHOP + SHOP + CAFE)
-        self.assertEqual(len(preview.conflicts), 2)
-        result = self.ingest(SHOP + SHOP + CAFE, decisions={2: self.candidate_id(preview), 3: None})
+        result = self.ingest(SHOP + SHOP + CAFE)
         self.assertEqual((result.inserted_count, result.reused_count), (2, 1))
         self.assertEqual(self.counts(), (3, 2, 4))
+        reordered = self.ingest(CAFE + SHOP + SHOP)
+        self.assertEqual((reordered.inserted_count, reordered.reused_count), (0, 3))
+        fewer = self.ingest(CAFE + SHOP)
+        self.assertEqual((fewer.inserted_count, fewer.reused_count), (0, 2))
+        self.assertEqual(self.counts(), (3, 4, 9))
 
-    def test_partial_decisions_leave_the_entire_import_unsaved(self):
+    def test_explicit_new_choice_preserves_separate_event(self):
         self.ingest(SHOP)
-        result = self.ingest(SHOP + SHOP + CAFE, decisions={2: None})
-        self.assertEqual([conflict.row_number for conflict in result.conflicts], [3])
-        self.assertEqual(self.counts(), (1, 1, 1))
+        result = self.ingest(SHOP + CAFE, decisions={2: None})
+        self.assertEqual((result.inserted_count, result.reused_count), (2, 0))
+        self.assertEqual(self.counts(), (3, 2, 3))
+
+    def test_explicit_link_is_reserved_before_automatic_matching(self):
+        self.ingest(SHOP)
+        target = self.transaction_id()
+        result = self.ingest(SHOP + SHOP + CAFE, decisions={3: target})
+        self.assertEqual((result.inserted_count, result.reused_count), (2, 1))
+        with closing(self.store.connect()) as db:
+            linked = db.execute(
+                "SELECT transaction_id FROM import_rows WHERE import_id=? AND row_number=3",
+                (result.import_id,),
+            ).fetchone()[0]
+        self.assertEqual(linked, target)
 
     def test_invalid_and_stale_decisions_are_rejected_without_changes(self):
         self.ingest(SHOP)
-        preview = self.ingest(SHOP + SHOP)
-        target = self.candidate_id(preview)
+        target = self.transaction_id()
         for decisions in ({2: "missing"}, {99: None}, {2: target, 3: target}):
             with self.subTest(decisions=decisions), self.assertRaises(ValueError):
                 self.ingest(SHOP + SHOP, decisions=decisions)
@@ -184,17 +195,15 @@ class ImportTests(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertEqual(self.ingest(row).inserted_count, 1)
         normalized = self.ingest(SHOP.replace("SHOP", "  shop  ").replace("Merchant", "MERCHANT"))
-        self.assertEqual(normalized.status, "needs_review")
+        self.assertEqual(normalized.reused_count, 1)
 
-    def test_new_candidates_since_preview_are_rechecked_on_retry(self):
-        # A previously unseen row can become ambiguous while another request imports it.
+    def test_automatic_links_use_current_candidates(self):
         self.ingest(CAFE)
-        preview = self.ingest(SHOP + CAFE)
-        cafe_id = self.candidate_id(preview)
+        cafe_id = self.transaction_id("CAFE")
         self.ingest(SHOP)
         result = self.ingest(SHOP + CAFE, decisions={3: cafe_id})
-        self.assertEqual([conflict.row_number for conflict in result.conflicts], [2])
-        self.assertEqual(self.counts(), (2, 2, 2))
+        self.assertEqual((result.inserted_count, result.reused_count), (0, 2))
+        self.assertEqual(self.counts(), (2, 3, 4))
 
     def test_database_failure_rolls_back_transactions_import_links_and_status(self):
         with closing(self.store.connect()) as db:
@@ -224,7 +233,7 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(len({result.import_id for result in results}), 1)
         self.assertEqual(self.counts(), (2, 1, 2))
 
-    def test_concurrent_overlapping_uploads_do_not_silently_merge(self):
+    def test_concurrent_overlapping_uploads_reuse_shared_transaction(self):
         barrier = Barrier(2)
 
         def run(rows):
@@ -235,5 +244,7 @@ class ImportTests(unittest.TestCase):
             results = list(
                 pool.map(run, (SHOP + CAFE, SHOP + "TEST-ACCOUNT;24.04.2026;;3;OTHER;EUR;Other\n"))
             )
-        self.assertEqual(sorted(result.status for result in results), ["completed", "needs_review"])
-        self.assertEqual(self.counts(), (2, 1, 2))
+        self.assertEqual([result.status for result in results], ["completed", "completed"])
+        self.assertEqual(sum(result.inserted_count for result in results), 3)
+        self.assertEqual(sum(result.reused_count for result in results), 1)
+        self.assertEqual(self.counts(), (3, 2, 4))

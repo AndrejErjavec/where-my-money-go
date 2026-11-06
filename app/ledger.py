@@ -46,12 +46,16 @@ class LedgerStore:
         self,
         *,
         owner_id: str,
-        account_id: str,
+        account_id: str | None,
         file_hash: str,
         rows: Sequence[PreparedTransaction],
         decisions: Mapping[int, str | None],
     ) -> ImportResult:
         """Save a fully validated import, serializing duplicate checks and writes.
+
+        With no account_id the account is detected from the file's RAČUN: an
+        account with that number, else the first account that has no number yet,
+        else a new account. A new account is saved only together with its import.
 
         Prepared rows come from import_service, not directly from HTTP input.
         An unresolved overlap returns a preview without persisting any rows.
@@ -60,18 +64,34 @@ class LedgerStore:
             raise ValueError("An import must contain transactions.")
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            account = db.execute(
-                "SELECT account_number FROM accounts WHERE owner_id=? AND id=?",
-                (owner_id, account_id),
-            ).fetchone()
-            if account is None:
-                raise ValueError("Account not found in the current owner scope.")
             numbers = {row.transaction.account_number for row in rows}
             if len(numbers) != 1:
                 raise ValueError("All rows must belong to the same RAČUN.")
             account_number = next(iter(numbers))
+            account_created = False
+            if account_id is None:
+                found = (
+                    db.execute(
+                        "SELECT id FROM accounts WHERE owner_id=? AND account_number=?",
+                        (owner_id, account_number),
+                    ).fetchone()
+                    or db.execute(
+                        """SELECT id FROM accounts WHERE owner_id=? AND account_number IS NULL
+                    ORDER BY created_at,id LIMIT 1""",
+                        (owner_id,),
+                    ).fetchone()
+                )
+                account_created = found is None
+                account_id = uuid4().hex if found is None else found["id"]
+            account = db.execute(
+                "SELECT account_number FROM accounts WHERE owner_id=? AND id=?",
+                (owner_id, account_id),
+            ).fetchone()
+            if account is None and not account_created:
+                raise ValueError("Account not found in the current owner scope.")
             if (
-                account["account_number"] is not None
+                account is not None
+                and account["account_number"] is not None
                 and account["account_number"] != account_number
             ):
                 raise ValueError("CSV RAČUN does not match the selected account.")
@@ -93,37 +113,48 @@ class LedgerStore:
                     existing["row_count"],
                     reused_count=existing["row_count"],
                     already_imported=True,
+                    account_id=account_id,
                 )
             candidates: dict[str, tuple[str, ...]] = {}
+            review_fingerprints: set[str] = set()
             for row in rows:
                 if row.fingerprint in candidates:
                     continue
                 transaction = row.transaction
-                candidates[row.fingerprint] = tuple(
-                    match["id"]
-                    for match in db.execute(
-                        """SELECT id FROM transactions WHERE owner_id=? AND account_id=? AND (
+                matches = db.execute(
+                    """SELECT id,transaction_date FROM transactions WHERE owner_id=? AND account_id=? AND (
                         (fingerprint_version=? AND fingerprint=?) OR
                         (transaction_date IS NULL AND direction=? AND amount_minor=? AND currency=?
                          AND description_key=? AND counterparty_key=? AND normalization_version=?))
                         ORDER BY id""",
-                        (
-                            owner_id,
-                            account_id,
-                            FINGERPRINT_VERSION,
-                            row.fingerprint,
-                            transaction.direction,
-                            transaction.amount_minor,
-                            transaction.currency,
-                            row.description_key,
-                            row.counterparty_key,
-                            NORMALIZATION_VERSION,
-                        ),
-                    )
-                )
-            conflicts, targets = plan_import(rows, candidates, decisions)
+                    (
+                        owner_id,
+                        account_id,
+                        FINGERPRINT_VERSION,
+                        row.fingerprint,
+                        transaction.direction,
+                        transaction.amount_minor,
+                        transaction.currency,
+                        row.description_key,
+                        row.counterparty_key,
+                        NORMALIZATION_VERSION,
+                    ),
+                ).fetchall()
+                candidates[row.fingerprint] = tuple(match["id"] for match in matches)
+                if any(match["transaction_date"] is None for match in matches):
+                    review_fingerprints.add(row.fingerprint)
+            conflicts, targets = plan_import(
+                rows, candidates, decisions, review_fingerprints=frozenset(review_fingerprints)
+            )
             if conflicts:
-                return ImportResult("needs_review", None, len(rows), conflicts=conflicts)
+                return ImportResult(
+                    "needs_review", None, len(rows), conflicts=conflicts, account_id=account_id
+                )
+            if account_created:
+                db.execute(
+                    "INSERT INTO accounts(id,owner_id,name,currency,account_number) VALUES (?,?,?,'EUR',?)",
+                    (account_id, owner_id, f"Account {account_number}", account_number),
+                )
             db.execute(
                 "UPDATE accounts SET account_number=? WHERE owner_id=? AND id=? AND account_number IS NULL",
                 (account_number, owner_id, account_id),
@@ -196,4 +227,6 @@ class LedgerStore:
                 len(rows),
                 inserted_count=inserted_count,
                 reused_count=len(rows) - inserted_count,
+                account_id=account_id,
+                account_created=account_created,
             )

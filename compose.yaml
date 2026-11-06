@@ -1,0 +1,29 @@
+services:
+  app:
+    image: ${APP_IMAGE:-transaction-categorizer:local}
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    environment:
+      - CACHE_DB_PATH=/app/data/category_cache.sqlite3
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-6-luna}
+      - OPENAI_INPUT_PRICE_PER_MILLION
+      - OPENAI_CACHED_INPUT_PRICE_PER_MILLION
+      - OPENAI_CACHE_WRITE_PRICE_PER_MILLION
+      - OPENAI_OUTPUT_PRICE_PER_MILLION
+    volumes:
+      - ledger-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+
+volumes:
+  ledger-data:

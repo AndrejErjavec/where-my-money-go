@@ -23,6 +23,7 @@ from app.csv_service import (
     parse_transaction_context,
     render_csv,
 )
+from app.frontend_assets import router as frontend_router
 from app.ledger_api import router as ledger_router
 from app.review import (
     GroupUpdateData,
@@ -42,6 +43,7 @@ from app.taxonomy import (
 
 app = FastAPI(title="Transaction Categorizer", version="1.0.0")
 app.include_router(ledger_router)
+app.include_router(frontend_router)
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets", check_dir=False), name="assets")
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024

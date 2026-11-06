@@ -1,6 +1,10 @@
 # Manual transaction tagging design
 
+> **Historical.** Early design rationale, mostly superseded by [ledger-review-design.md](ledger-review-design.md) and [architecture.md](architecture.md). Not needed for code changes; see [code-map.md](code-map.md) for what exists.
+
 Analysis date: 13 October 2026. This document proposes a design; it does not change application behavior or saved tags.
+
+The current unified Review implementation now reads saved ledger groups, updates reusable exact category rules and supports independent transfer markers. See [README.md](../README.md) for current behavior; CSV observation and file-filter descriptions below remain historical design context.
 
 ## Evidence from the current data
 

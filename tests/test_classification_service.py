@@ -222,6 +222,27 @@ class ClassificationTests(unittest.TestCase):
             self.store.lookup_suggestions("local", self.snapshot.id, ["SHOP"], CLASSIFIER)
         )
 
+    def test_provider_failure_is_logged_without_payload_or_provider_text(self):
+        class Rejected(Exception):
+            status_code = 401
+
+        class AuthFailingProvider(StubProvider):
+            def classify_batch(self, descriptions, categories, usage):
+                usage.api_calls += 1
+                try:
+                    raise Rejected("sk-secret echoed CAFE")
+                except Rejected as exc:
+                    raise CategorizationError("The AI categorization request failed.") from exc
+
+        with self.assertLogs("app.classification_service", "WARNING") as logs:
+            result = self.classify(AuthFailingProvider())
+        self.assertEqual(result.status, "failed")
+        line = logs.output[0]
+        self.assertIn("CategorizationError", line)
+        self.assertIn("cause=Rejected status=401", line)
+        for leaked in ("sk-secret", "CAFE", "SHOP", "OPAQUE"):
+            self.assertNotIn(leaked, line)
+
     def test_invalid_response_batches_are_not_cached(self):
         result = self.classify(StubProvider(category="Invented"))
         self.assertEqual(result.status, "failed")
@@ -279,6 +300,7 @@ class ClassificationTests(unittest.TestCase):
             text = json.dumps({"items": [dict(id=item["id"], category="Food") for item in items]})
             return httpx.Response(
                 200,
+                headers={"x-request-id": "req_synthetic"},
                 json=dict(
                     id="resp_synthetic",
                     object="response",
@@ -307,6 +329,9 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         self.assertEqual(result.usage.api_calls, 1)
         self.assertEqual(len(requests), 1)
+        trace = result.provider_responses[0]
+        self.assertEqual((trace.response_id, trace.request_id), ("resp_synthetic", "req_synthetic"))
+        self.assertEqual({item.category for item in trace.items}, {"Food"})
 
     def test_sdk_retryable_failure_is_attempted_once_and_leaves_import_intact(self):
         requests = []
@@ -314,7 +339,9 @@ class ClassificationTests(unittest.TestCase):
         def handler(request):
             requests.append(request)
             return httpx.Response(
-                429, json={"error": {"message": "Synthetic limit", "type": "rate_limit_error"}}
+                429,
+                headers={"x-request-id": "req_limit"},
+                json={"error": {"message": "sk-secret CAFE", "type": "rate_limit_error"}},
             )
 
         before = self.financial_snapshot()
@@ -328,6 +355,11 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(len(requests), 1)
         self.assertEqual(result.usage.api_calls, 1)
         self.assertEqual(self.financial_snapshot(), before)
+        trace = result.provider_responses[0]
+        self.assertEqual((trace.http_status, trace.request_id), (429, "req_limit"))
+        self.assertEqual(trace.error_type, "RateLimitError")
+        self.assertNotIn("sk-secret", str(trace))
+        self.assertEqual(trace.items, ())
 
     def test_sdk_timeout_is_not_retried_and_does_not_claim_zero_cost(self):
         requests = []

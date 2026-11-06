@@ -96,6 +96,10 @@ class LedgerTests(unittest.TestCase):
         with closing(migrated.connect()) as db:
             row = dict(db.execute("SELECT * FROM transactions").fetchone())
             self.assertIsNone(row.pop("transaction_date"))
+            self.assertEqual(row.pop("is_internal_transfer"), 0)
+            self.assertEqual(row.pop("transfer_revision"), 0)
+            self.assertIsNone(row.pop("display_name"))
+            self.assertEqual(row.pop("name_revision"), 0)
             self.assertEqual(row, original)
             self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM import_rows")], links)
             self.assertIsNone(db.execute("SELECT account_number FROM accounts").fetchone()[0])
@@ -133,7 +137,7 @@ class LedgerTests(unittest.TestCase):
                 db.execute(
                     "SELECT count(*) FROM schema_migrations WHERE component='ledger'"
                 ).fetchone()[0],
-                2,
+                4,
             )
             self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
