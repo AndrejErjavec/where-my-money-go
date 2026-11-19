@@ -17,7 +17,7 @@ This direction replaces the separate CSV-based review workflow in the web UI.
 It does not authorize deleting legacy decisions, observations or history, or
 breaking existing API clients. Internal import hashes and links remain for
 idempotent uploads and explicit duplicate resolution; they are not review UI
-concepts. The implementation is prepared in the working copy; README.md describes its behavior. The new migration has only been tested on disposable databases.
+concepts. The implementation is prepared in the working copy; README.md describes its behavior. Its migrations (through `tags_005.sql`) have been applied to the owner's real database.
 
 ## One review table
 

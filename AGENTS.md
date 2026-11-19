@@ -10,7 +10,7 @@ Read this file, then [docs/code-map.md](docs/code-map.md) (module/route/migratio
 | Review, matching, transfers, categories | [docs/ledger-review-design.md](docs/ledger-review-design.md) |
 | Storage, migrations, imports, product boundaries | [docs/architecture.md](docs/architecture.md): ADRs and approval checkpoint |
 | Adding, moving, or splitting modules | [docs/repository-structure.md](docs/repository-structure.md): dependency rules; its tree is a proposal, use current paths until a refactor is authorized |
-| UI visual or styling work | [docs/design.md](docs/design.md) |
+| UI visual or styling work | [docs/design/design.md](docs/design/design.md) |
 | Never needed for code changes | [docs/manual-tagging-design.md](docs/manual-tagging-design.md) (historical; its retention/download proposals lose to the architecture agreement), [docs/current-features-designer-brief.md](docs/current-features-designer-brief.md) |
 
 Planned capabilities in the docs are not evidence that they exist and not authorization to build them. If a task conflicts with a documented invariant or depends on an unresolved product decision, explain the conflict and request a decision before implementing the conflicting part. Keep this file to durable instructions; put feature plans and status in the linked documents.
@@ -101,7 +101,7 @@ Run browser checks only when UI interaction or API mocks changed. The map of tes
 - Test observable behavior and domain invariants rather than private implementation details. Do not add tests for trivial markup or tests that only repeat the implementation.
 - Do not delete regression tests, relax assertions, disable lint/type checks, or hide failures to make a change pass. Report pre-existing failures and fix unrelated ones separately.
 - Declare Python dependencies in `pyproject.toml` and regenerate `uv.lock` with uv; never edit the lockfile manually. Use `uv sync --locked` for reproducible setup. Dependency upgrades are explicit tasks; do not regenerate a lockfile to bypass CI failures.
-- GitHub Actions runs `make check-backend`, `make check-frontend`, and `make check-browser` on pushes and pull requests. Keep these commands aligned with local verification. Do not exclude backend modules or add blanket type/lint suppressions to pass checks. Mypy currently checks application code, while Ruff checks application code and tests. Migrations tooling remains a separate foundation task.
+- GitHub Actions runs only `make check-backend` (plus the container build/smoke test) on pushes and pull requests. Frontend and browser checks are local-only: run them yourself when the change requires them. Keep these commands aligned with local verification. Do not exclude backend modules or add blanket type/lint suppressions to pass checks. Mypy currently checks application code, while Ruff checks application code and tests. Migrations tooling remains a separate foundation task.
 
 ## Definition of done
 

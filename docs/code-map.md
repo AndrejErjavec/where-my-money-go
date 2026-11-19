@@ -67,7 +67,7 @@ Legacy (`main.py`): `GET /health`, `POST /api/categorize`, `POST /api/cache/conf
 | `lib/ledger-api.ts` | Checked ledger transport and response validation (mirror of `ledger_models.py`) | `tests/ledger-api.test.ts` |
 | `lib/api.ts` | Legacy API client | `e2e/workflows.spec.ts` |
 | `lib/taxonomy.ts`, `lib/tag-validation.ts` | Category list and draft validation (feedback only; backend validates) | `tests/tag-validation.test.ts` |
-| `components/review-panel.tsx` | Unified Review table (large, ~800 lines: grep for the symbol you need) | `tests/ledger-review.test.ts`, `e2e/workflows.spec.ts`, `e2e/transfers.spec.ts`, `e2e/review-tagging.spec.ts` |
+| `components/review-panel.tsx` | Unified Review table (large, ~970 lines: grep for the symbol you need) | `tests/ledger-review.test.ts`, `e2e/workflows.spec.ts`, `e2e/transfers.spec.ts`, `e2e/review-tagging.spec.ts` |
 | `components/upload-panel.tsx` | Legacy CSV categorize upload | `e2e/workflows.spec.ts` |
 | `lib/pwa.ts`, `public/sw.js`, `public/offline.html`, `public/manifest.webmanifest`, `public/icons/` | Production PWA registration, install metadata/icons and a data-free offline reconnect page; API responses are never cached | `e2e/pwa.spec.ts`, backend `test_frontend_assets.py` |
 | `index.css`, `assets/fonts/` | Design tokens, local licensed Inter/Manrope fonts, responsive and dark appearance | `e2e/workflows.spec.ts` |
@@ -81,7 +81,7 @@ Real-API browser check: `e2e/ledger.integration.ts` with `playwright.ledger.conf
 
 ## Docs
 
-Deployment: root `Dockerfile` (frontend/dependency/runtime stages), `.dockerignore` (allowlisted context), `compose.yaml` (single container and durable volume), `.github/workflows/container.yml` (push/PR image build and smoke test), `deploy/container_smoke.py` (isolated synthetic import and recreation check). The existing `.github/workflows/ci.yml` retains application checks.
+Deployment: root `Dockerfile` (frontend/dependency/runtime stages), `.dockerignore` (allowlisted context), `compose.yaml` (single container and durable volume), `.github/workflows/container.yml` (push/PR image build and smoke test), `deploy/container_smoke.py` (isolated synthetic import and recreation check). `.github/workflows/ci.yml` runs backend checks only; frontend and browser checks are local.
 
 | Doc | Use when |
 | --- | --- |

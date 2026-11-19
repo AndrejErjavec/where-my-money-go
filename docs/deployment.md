@@ -42,7 +42,7 @@ docker tag transaction-categorizer:ci transaction-categorizer:release-COMMIT_SHA
 APP_IMAGE=transaction-categorizer:release-COMMIT_SHA docker compose up -d --no-build
 ```
 
-Use the actual commit SHA in the release tag and persist `APP_IMAGE` in the host deployment environment for subsequent commands. No registry credentials, publishing, remote rollout or live database operation is performed by CI. Registry destination, access controls and long-term release retention remain deployment decisions. Existing backend/frontend/browser checks remain in `ci.yml`; a container artifact alone is not evidence that those checks passed. Require both workflows to succeed before release.
+Use the actual commit SHA in the release tag and persist `APP_IMAGE` in the host deployment environment for subsequent commands. No registry credentials, publishing, remote rollout or live database operation is performed by CI. Registry destination, access controls and long-term release retention remain deployment decisions. `ci.yml` runs only backend checks; run `make check-frontend` and `make check-browser` locally before a release. A container artifact alone is not evidence that those checks passed. Require both workflows to succeed before release.
 
 ## Production database migration plan (not executed)
 
