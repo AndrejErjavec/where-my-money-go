@@ -46,10 +46,6 @@ export function DuplicateReview({
       >
         Review possible duplicates
       </h3>
-      <p className="text-sm text-muted-foreground">
-        Choose whether each CSV row is a separate transaction or matches one
-        already saved. Nothing is added until every row has a choice.
-      </p>
       <p role="status" className="text-sm">
         {chosen} of {conflicts.length} duplicate rows decided
       </p>

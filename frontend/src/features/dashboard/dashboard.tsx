@@ -132,8 +132,7 @@ export function DashboardPanel({
         <p className="text-xs text-muted-foreground">
           {filters.date_from || filters.date_to
             ? `${filters.date_from ?? "Any start date"} – ${filters.date_to ?? "Any end date"}`
-            : "All saved dates"}{" "}
-          · Undated transactions appear only in All time.
+            : "All saved dates"}
         </p>
         {invalidDates && (
           <p role="alert">From date must be on or before to date.</p>
@@ -197,13 +196,6 @@ export function DashboardPanel({
                 onSelect={selectCategory}
               />
             </div>
-            <p className="overview-footer">
-              Totals sum amount magnitudes by recorded income/expense direction,
-              excluding transfers between your own accounts. These are volumes,
-              not an account balance. Undated transactions appear only with no
-              date filter. Select a category band or row to open matching
-              transactions.
-            </p>
           </Card>
         </div>
       )}

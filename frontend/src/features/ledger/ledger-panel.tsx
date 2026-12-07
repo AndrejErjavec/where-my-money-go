@@ -2,7 +2,6 @@ import { Button } from "@/components/ui/button"
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -65,10 +64,6 @@ export function LedgerPanel({
       <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Import transactions</CardTitle>
-          <CardDescription>
-            Upload a bank CSV to save transactions and tags. Your history stays
-            on this server.
-          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
           {upload.contextError ? (
@@ -103,15 +98,7 @@ export function LedgerPanel({
                   onChange={(event) =>
                     upload.selectFile(event.target.files?.[0])
                   }
-                  aria-describedby="ledger-file-hint"
                 />
-                <p
-                  id="ledger-file-hint"
-                  className="text-xs text-muted-foreground"
-                >
-                  Bank export with RAČUN, DATUM VALUTE, DOBRO/BREME, VALUTA,
-                  NAMEN and UDELEŽENEC - NAZIV. Maximum 10 MB.
-                </p>
               </div>
               <div className="min-w-0 space-y-2">
                 <Label htmlFor="ledger-account">Import account</Label>
@@ -133,10 +120,6 @@ export function LedgerPanel({
                     })),
                   ]}
                 />
-                <p className="text-xs text-muted-foreground">
-                  Detection uses the file's RAČUN and creates a new account when
-                  it is not saved yet. Choose an account to require a match.
-                </p>
               </div>
             </div>
             <div className="space-y-2">

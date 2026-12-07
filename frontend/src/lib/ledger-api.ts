@@ -276,6 +276,9 @@ export interface HistoryOptions {
   date_from?: string
   date_to?: string
   direction?: "income" | "expense"
+  // Matches any selected category; combined with `untagged` by OR.
+  category_id?: string[]
+  untagged?: boolean
   search?: string
   sort?: TransactionSort
   limit?: number
@@ -603,3 +606,87 @@ export function ledgerCategoryContext(id: string) {
 export type LedgerCategoryContext = Awaited<
   ReturnType<typeof ledgerCategoryContext>
 >
+
+function parseCategory(value: unknown) {
+  const color = text(field(value, "color"))
+  if (!/^#[0-9a-f]{6}$/.test(color)) throw new Error("Invalid category color.")
+  return {
+    id: text(field(value, "id")),
+    name: text(field(value, "name")),
+    description: text(field(value, "description")),
+    examples: list(field(value, "examples"), text),
+    color,
+    transaction_count: count(field(value, "transaction_count")),
+  }
+}
+export function parseTaxonomy(value: unknown) {
+  return {
+    taxonomy_id: text(field(value, "taxonomy_id")),
+    version_id: text(field(value, "version_id")),
+    revision: count(field(value, "revision")),
+    categories: list(field(value, "categories"), parseCategory),
+  }
+}
+export type LedgerTaxonomy = ReturnType<typeof parseTaxonomy>
+export type LedgerCategory = LedgerTaxonomy["categories"][number]
+
+export function ledgerTaxonomy() {
+  return request("/taxonomy", parseTaxonomy)
+}
+
+export interface LedgerCategoryInput {
+  id: string | null
+  name: string
+  description: string
+  examples: string[]
+  color: string | null
+}
+function parseTaxonomyEdit(value: unknown) {
+  return {
+    taxonomy: parseTaxonomy(field(value, "taxonomy")),
+    changed: flag(field(value, "changed")),
+    added: list(field(value, "added"), text),
+    removed: list(field(value, "removed"), (item) => ({
+      id: text(field(item, "id")),
+      name: text(field(item, "name")),
+      transaction_count: count(field(item, "transaction_count")),
+    })),
+    cleared_decisions: count(field(value, "cleared_decisions")),
+  }
+}
+export type LedgerTaxonomyEdit = ReturnType<typeof parseTaxonomyEdit>
+
+export function saveLedgerTaxonomy(
+  revision: number,
+  categories: readonly LedgerCategoryInput[]
+) {
+  return request("/taxonomy", parseTaxonomyEdit, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expected_revision: revision, categories }),
+  })
+}
+
+export type RetagScope = "all" | "unknown"
+export function ledgerRetagPreview(scope: RetagScope) {
+  return request(
+    `/taxonomy/retag-preview?${new URLSearchParams({ scope })}`,
+    (value) => ({
+      scope: choice(field(value, "scope"), ["all", "unknown"] as const),
+      transactions: count(field(value, "transactions")),
+      descriptions: count(field(value, "descriptions")),
+      estimated_api_calls: count(field(value, "estimated_api_calls")),
+    })
+  )
+}
+export function runLedgerRetag(version: string, scope: RetagScope) {
+  return request("/taxonomy/retag", parseReviewTagging, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      taxonomy_version: version,
+      scope,
+      max_batches: 4,
+    }),
+  })
+}

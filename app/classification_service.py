@@ -128,11 +128,14 @@ def classify_transactions(
     model: str | None = None,
     batch_size: int = 75,
     max_batches: int = 4,
+    reclassify_carried: bool = False,
 ) -> ClassificationResult:
     """Explicit classification/retry of stored rows; never invokes ingestion.
 
     Each attempt re-resolves current decisions/cache. Valid responses checkpoint
     before assignment. Calls are bounded and there are no automatic retries.
+    With ``reclassify_carried`` it also re-asks descriptions whose AI tag was only
+    copied across a taxonomy edit; human decisions are never re-asked.
     """
     if not 1 <= batch_size <= 75 or not 1 <= max_batches <= 14:
         raise ValueError("Use a batch size of 1–75 and a budget of 1–14 batches.")
@@ -196,10 +199,24 @@ def classify_transactions(
                     "taxonomy_changed", "Taxonomy changed; refresh before retrying classification."
                 )
             names = store.transaction_descriptions(owner_id, transaction_ids)
+            stale: set[str] = set()
+            if reclassify_carried:
+                stale = store.carried_suggestion_ids(
+                    owner_id,
+                    [
+                        tag.decision.source_id
+                        for tag in tags
+                        if tag.decision.source == "ai" and tag.decision.source_id
+                    ],
+                )
+
+            def wanted(tag: ResolvedTag) -> bool:
+                return tag.needs_classification or tag.decision.source_id in stale
+
             uncovered = {
                 description_key(names[tag.transaction_id]): names[tag.transaction_id]
                 for tag in tags
-                if tag.needs_classification
+                if wanted(tag)
             }
             if not uncovered:
                 return result("completed")
@@ -210,8 +227,7 @@ def classify_transactions(
             selected = [
                 tag
                 for tag in tags
-                if tag.needs_classification
-                and description_key(names[tag.transaction_id]) in batch_keys
+                if wanted(tag) and description_key(names[tag.transaction_id]) in batch_keys
             ]
             if provider is None:
                 from app.ai_provider import LedgerAIProvider
@@ -254,7 +270,9 @@ def classify_transactions(
                 response.request_id,
                 response.response_id,
             )
-            store.store_suggestions(owner_id, version_id, assignments, classifier)
+            store.store_suggestions(
+                owner_id, version_id, assignments, classifier, replace_carried=reclassify_carried
+            )
             try:
                 store.resolve_transactions(
                     owner_id,

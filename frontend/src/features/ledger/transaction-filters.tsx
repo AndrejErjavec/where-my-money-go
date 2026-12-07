@@ -1,4 +1,4 @@
-import { useId } from "react"
+import { useId, type ReactNode } from "react"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { SelectField } from "@/components/ui/select-field"
@@ -17,6 +17,7 @@ export function TransactionFilters<S extends string>({
   sortOptions,
   direction,
   hideType = false,
+  extra,
   onSearch,
   onSort,
   onDirection,
@@ -26,6 +27,8 @@ export function TransactionFilters<S extends string>({
   sortOptions: readonly { value: S; label: string }[]
   direction?: "income" | "expense"
   hideType?: boolean
+  // Additional control rendered after the type selector, in the same row.
+  extra?: ReactNode
   onSearch: (value: string) => void
   onSort: (value: S) => void
   onDirection?: (value: "income" | "expense" | undefined) => void
@@ -33,7 +36,7 @@ export function TransactionFilters<S extends string>({
   const id = useId()
   return (
     <div
-      className={`grid min-w-0 gap-3 ${hideType ? "sm:grid-cols-2" : "sm:grid-cols-3"}`}
+      className={`grid min-w-0 gap-3 ${hideType ? "sm:grid-cols-2" : extra ? "sm:grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-3"}`}
     >
       <div className="min-w-0 space-y-2">
         <Label htmlFor={`${id}-search`}>Search transactions</Label>
@@ -81,6 +84,7 @@ export function TransactionFilters<S extends string>({
           />
         </div>
       )}
+      {extra}
     </div>
   )
 }

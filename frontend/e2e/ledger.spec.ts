@@ -447,6 +447,85 @@ test("history paginates, filters, preserves decimal strings and stays usable on 
   ).toBe(true)
 })
 
+test("history filters by one or many categories, including untagged", async ({
+  page,
+}) => {
+  const requests: URL[] = []
+  await page.route("**/api/ledger/taxonomy", (route) =>
+    route.fulfill({
+      json: {
+        taxonomy_id: "main",
+        version_id: "version1",
+        revision: 1,
+        categories: [
+          ["fees", "Bank fees", "#22a06b"],
+          ["food", "Groceries", "#ff6b4a"],
+        ].map(([id, name, color]) => ({
+          id,
+          name,
+          description: `Synthetic ${name}`,
+          examples: [],
+          color,
+          transaction_count: 1,
+        })),
+      },
+    })
+  )
+  await page.route("**/api/ledger/transactions*", (route) => {
+    const url = new URL(route.request().url())
+    requests.push(url)
+    return route.fulfill({
+      json: { entries: [entry], total: 1, limit: 25, offset: 0 },
+    })
+  })
+  await page.goto("/")
+  await page.getByRole("button", { name: "History", exact: true }).click()
+  const history = page.locator("#view-history")
+  const field = history.getByRole("combobox", {
+    name: "Categories",
+    exact: true,
+  })
+  const value = field.locator('[data-slot="select-value"]')
+  await expect(value).toHaveText("All categories")
+  await field.click()
+  const popup = page.getByRole("listbox")
+  await popup.getByRole("option", { name: "Groceries", exact: true }).click()
+  await expect
+    .poll(() => requests.at(-1)?.searchParams.getAll("category_id"))
+    .toEqual(["food"])
+  // The popup stays open so several categories can be toggled in a row.
+  await popup.getByRole("option", { name: "Bank fees", exact: true }).click()
+  await popup.getByRole("option", { name: "Untagged", exact: true }).click()
+  await expect
+    .poll(() => requests.at(-1)?.searchParams.get("untagged"))
+    .toBe("true")
+  expect(requests.at(-1)?.searchParams.getAll("category_id")).toEqual([
+    "food",
+    "fees",
+  ])
+  expect(requests.at(-1)?.searchParams.get("offset")).toBe("0")
+  await page.keyboard.press("Escape")
+  await expect(value).toHaveText("3 selected")
+  await page.getByRole("button", { name: "Import", exact: true }).click()
+  await page.getByRole("button", { name: "History", exact: true }).click()
+  await expect(value).toHaveText("3 selected")
+  await field.click()
+  for (const name of ["Groceries", "Bank fees", "Untagged"])
+    await popup.getByRole("option", { name, exact: true }).click()
+  await expect
+    .poll(() => requests.at(-1)?.searchParams.has("untagged"))
+    .toBe(false)
+  expect(requests.at(-1)?.searchParams.has("category_id")).toBe(false)
+  await page.keyboard.press("Escape")
+  await expect(value).toHaveText("All categories")
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect
+    .poll(() =>
+      page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)
+    )
+    .toBe(true)
+})
+
 test("history shares search, sort and type filters and retains them across navigation", async ({
   page,
 }) => {

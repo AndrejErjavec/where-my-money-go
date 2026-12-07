@@ -39,6 +39,14 @@ from app.ledger_review import (
 )
 from app.tag_store import TagStore
 from app.taxonomy import ClassifierVersion, TaxonomyConflict, TaxonomySnapshot
+from app.taxonomy_editor import (
+    CategoryEdit,
+    RetagPreview,
+    RetagScope,
+    TaxonomyEditor,
+    TaxonomyEditResult,
+    TaxonomyView,
+)
 from app.transaction_names import TransactionNames
 from app.transfer_store import TransferStore
 
@@ -215,6 +223,8 @@ class LedgerService:
         date_to: date | None = None,
         direction: str | None = None,
         transaction_ids: Sequence[str] | None = None,
+        category_ids: Sequence[str] | None = None,
+        untagged: bool = False,
         search: str = "",
         sort: TransactionSort = "date_desc",
     ) -> TransactionPage:
@@ -230,6 +240,8 @@ class LedgerService:
             date_to=date_to,
             direction=direction,
             transaction_ids=transaction_ids,
+            category_ids=category_ids,
+            untagged=untagged,
             search=search,
             sort=sort,
         )
@@ -377,3 +389,63 @@ class LedgerService:
 
     def category_context(self, transaction_id: str) -> ReviewCategoryContext:
         return self.review().category_context(self.taxonomy(None), transaction_id)
+
+    def taxonomy_view(self) -> TaxonomyView:
+        snapshot = self.taxonomy(None)
+        return TaxonomyEditor(self.store).view(LOCAL_OWNER_ID, snapshot.taxonomy_id)
+
+    def edit_taxonomy(
+        self, expected_revision: int, edits: Sequence[CategoryEdit]
+    ) -> TaxonomyEditResult:
+        snapshot = self.taxonomy(None)
+        return TaxonomyEditor(self.store).edit(
+            LOCAL_OWNER_ID, snapshot.taxonomy_id, expected_revision, edits, self.classifier
+        )
+
+    def retag_preview(self, scope: RetagScope) -> RetagPreview:
+        snapshot = self.taxonomy(None)
+        return TaxonomyEditor(self.store).retag_candidates(
+            LOCAL_OWNER_ID, snapshot.taxonomy_id, scope
+        )[0]
+
+    def retag(
+        self, version: str, scope: RetagScope, *, max_batches: int = 4
+    ) -> tuple[ReviewTaggingScope, ClassificationResult]:
+        """Explicit, bounded AI re-tagging after a taxonomy edit; never touches human decisions."""
+        snapshot = self.taxonomy(None)
+        if snapshot.id != version:
+            raise TaxonomyConflict("Taxonomy changed; refresh before re-tagging.")
+        editor = TaxonomyEditor(self.store)
+        _, ids = editor.retag_candidates(LOCAL_OWNER_ID, snapshot.taxonomy_id, scope)
+        if not ids:
+            return ReviewTaggingScope(0, 0), ClassificationResult(
+                "completed", (), TokenUsage(), 0, Decimal("0")
+            )
+        try:
+            result = classify_transactions(
+                self.store,
+                LOCAL_OWNER_ID,
+                snapshot.id,
+                ids,
+                provider=self.provider,
+                model=self.classifier.model,
+                max_batches=max_batches,
+                reclassify_carried=scope == "all",
+            )
+        except CategorizationError as exc:
+            log_classification_failure(exc)
+            result = ClassificationResult(
+                "failed",
+                (),
+                TokenUsage(),
+                0,
+                None,
+                "Classification is unavailable. Check provider configuration and try again.",
+                (failure_response(exc, self.classifier.model),),
+            )
+        # Suggestions are shared by description, so refresh every stored tag, free of AI.
+        editor.refresh_tags(LOCAL_OWNER_ID, snapshot.taxonomy_id, self.classifier)
+        remaining, _ = editor.retag_candidates(LOCAL_OWNER_ID, snapshot.taxonomy_id, scope)
+        if result.status == "completed" and remaining.transactions:
+            result = replace(result, status="partial")
+        return ReviewTaggingScope(len(ids), remaining.transactions), result

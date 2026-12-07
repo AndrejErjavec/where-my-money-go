@@ -222,6 +222,8 @@ class LedgerQueries:
         date_to: date | None = None,
         direction: str | None = None,
         transaction_ids: Sequence[str] | None = None,
+        category_ids: Sequence[str] | None = None,
+        untagged: bool = False,
         search: str = "",
         sort: TransactionSort = "date_desc",
     ) -> TransactionPage:
@@ -229,6 +231,11 @@ class LedgerQueries:
             raise ValueError("Invalid pagination bounds.")
         if transaction_ids is not None and len(transaction_ids) > 100:
             raise ValueError("Select at most 100 transaction IDs.")
+        categories = tuple(dict.fromkeys(category_ids or ()))
+        if len(categories) > 100:
+            raise ValueError("Select at most 100 categories.")
+        if not {c.id for c in snapshot.categories}.issuperset(categories):
+            raise LedgerNotFound("Category not found in this taxonomy.")
         if date_from and date_to and date_from > date_to:
             raise ValueError("date_from must not be later than date_to.")
         if import_id is not None:
@@ -265,6 +272,17 @@ class LedgerQueries:
             condition = " AND ".join(where)
             query, parameters = self._projected_query(db, snapshot, classifier, condition, params)
             query, parameters = self.search_transactions(db, query, parameters, search)
+            # Selected categories and Untagged combine with OR, matching the
+            # dashboard's effective category: an invalid (stale) tag counts as untagged.
+            matches = []
+            if categories:
+                placeholders = ",".join("?" for _ in categories)
+                matches.append(f"(valid AND category_id IN ({placeholders}))")
+                parameters = (*parameters, *categories)
+            if untagged:
+                matches.append("NOT COALESCE(valid,0)")
+            if matches:
+                query = f"SELECT * FROM ({query}) WHERE {' OR '.join(matches)}"
             return self._page(db, query, parameters, limit, offset, sort)
 
     def _projected_query(

@@ -116,91 +116,110 @@ class TagStore:
         expected_revision: int | None = None,
         new_taxonomy_id: str | None = None,
     ) -> TaxonomySnapshot:
+        with closing(self.ledger.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._save_in(
+                db,
+                owner_id,
+                drafts,
+                name=name,
+                taxonomy_id=taxonomy_id,
+                expected_revision=expected_revision,
+                new_taxonomy_id=new_taxonomy_id,
+            )
+
+    def _save_in(
+        self,
+        db: sqlite3.Connection,
+        owner_id: str,
+        drafts: Sequence[CategoryDraft],
+        *,
+        name: str = "",
+        taxonomy_id: str | None = None,
+        expected_revision: int | None = None,
+        new_taxonomy_id: str | None = None,
+    ) -> TaxonomySnapshot:
         names = [draft.definition.name.strip().casefold() for draft in drafts]
         if len(set(names)) != len(names):
             raise ValueError("Category names must be unique (case-insensitive).")
         definitions = normalize_categories([draft.definition for draft in drafts])
         supplied = {draft.definition.name.strip().casefold(): draft.category_id for draft in drafts}
-        with closing(self.ledger.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            previous = None
-            if taxonomy_id is None:
-                taxonomy_id = new_taxonomy_id or uuid4().hex
-                db.execute(
-                    "INSERT INTO taxonomies (id,owner_id,name,current_revision) VALUES (?,?,?,0)",
-                    (taxonomy_id, owner_id, name.strip()),
-                )
-                revision = 1
+        previous = None
+        if taxonomy_id is None:
+            taxonomy_id = new_taxonomy_id or uuid4().hex
+            db.execute(
+                "INSERT INTO taxonomies (id,owner_id,name,current_revision) VALUES (?,?,?,0)",
+                (taxonomy_id, owner_id, name.strip()),
+            )
+            revision = 1
+        else:
+            current = db.execute(
+                "SELECT current_revision FROM taxonomies WHERE owner_id=? AND id=?",
+                (owner_id, taxonomy_id),
+            ).fetchone()
+            if current is None:
+                raise ValueError("Taxonomy not found in the current owner scope.")
+            if current["current_revision"] != expected_revision:
+                raise TaxonomyConflict("Taxonomy changed; refresh before saving.")
+            version_id = db.execute(
+                "SELECT id FROM taxonomy_versions WHERE owner_id=? AND taxonomy_id=? AND revision=?",
+                (owner_id, taxonomy_id, expected_revision),
+            ).fetchone()["id"]
+            previous = self._snapshot(db, owner_id, version_id)
+            revision = current["current_revision"] + 1
+        by_name = (
+            {c.definition.name.casefold(): c.id for c in previous.categories} if previous else {}
+        )
+        stored = []
+        for definition in definitions:
+            explicit_id = supplied.get(definition.name.casefold())
+            if explicit_id is not None:
+                if not db.execute(
+                    "SELECT 1 FROM categories WHERE owner_id=? AND taxonomy_id=? AND id=?",
+                    (owner_id, taxonomy_id, explicit_id),
+                ).fetchone():
+                    raise ValueError("Category ID does not belong to this taxonomy and owner.")
+                category_id = explicit_id
             else:
-                current = db.execute(
-                    "SELECT current_revision FROM taxonomies WHERE owner_id=? AND id=?",
-                    (owner_id, taxonomy_id),
-                ).fetchone()
-                if current is None:
-                    raise ValueError("Taxonomy not found in the current owner scope.")
-                if current["current_revision"] != expected_revision:
-                    raise TaxonomyConflict("Taxonomy changed; refresh before saving.")
-                version_id = db.execute(
-                    "SELECT id FROM taxonomy_versions WHERE owner_id=? AND taxonomy_id=? AND revision=?",
-                    (owner_id, taxonomy_id, expected_revision),
-                ).fetchone()["id"]
-                previous = self._snapshot(db, owner_id, version_id)
-                revision = current["current_revision"] + 1
-            by_name = (
-                {c.definition.name.casefold(): c.id for c in previous.categories}
-                if previous
-                else {}
-            )
-            stored = []
-            for definition in definitions:
-                explicit_id = supplied.get(definition.name.casefold())
-                if explicit_id is not None:
-                    if not db.execute(
-                        "SELECT 1 FROM categories WHERE owner_id=? AND taxonomy_id=? AND id=?",
-                        (owner_id, taxonomy_id, explicit_id),
-                    ).fetchone():
-                        raise ValueError("Category ID does not belong to this taxonomy and owner.")
-                    category_id = explicit_id
-                else:
-                    category_id = by_name.get(definition.name.casefold()) or uuid4().hex
-                stored.append(StoredCategory(category_id, definition))
-            if len({category.id for category in stored}) != len(stored):
-                raise ValueError("A category ID may only appear once in a taxonomy version.")
-            if previous and previous.categories == tuple(stored):
-                return previous
-            version_id = uuid4().hex
-            fingerprint = taxonomy_fingerprint(definitions)
+                category_id = by_name.get(definition.name.casefold()) or uuid4().hex
+            stored.append(StoredCategory(category_id, definition))
+        if len({category.id for category in stored}) != len(stored):
+            raise ValueError("A category ID may only appear once in a taxonomy version.")
+        if previous and previous.categories == tuple(stored):
+            return previous
+        version_id = uuid4().hex
+        fingerprint = taxonomy_fingerprint(definitions)
+        db.execute(
+            "INSERT INTO taxonomy_versions (id,owner_id,taxonomy_id,revision,fingerprint) VALUES (?,?,?,?,?)",
+            (version_id, owner_id, taxonomy_id, revision, fingerprint),
+        )
+        for position, category in enumerate(stored):
             db.execute(
-                "INSERT INTO taxonomy_versions (id,owner_id,taxonomy_id,revision,fingerprint) VALUES (?,?,?,?,?)",
-                (version_id, owner_id, taxonomy_id, revision, fingerprint),
+                "INSERT INTO categories (id,owner_id,taxonomy_id) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING",
+                (category.id, owner_id, taxonomy_id),
             )
-            for position, category in enumerate(stored):
-                db.execute(
-                    "INSERT INTO categories (id,owner_id,taxonomy_id) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING",
-                    (category.id, owner_id, taxonomy_id),
-                )
-                definition = category.definition
-                db.execute(
-                    """INSERT INTO taxonomy_version_categories
-                    (owner_id,taxonomy_id,version_id,category_id,position,name,name_key,definition,examples_json)
-                    VALUES (?,?,?,?,?,?,?,?,?)""",
-                    (
-                        owner_id,
-                        taxonomy_id,
-                        version_id,
-                        category.id,
-                        position,
-                        definition.name,
-                        definition.name.casefold(),
-                        definition.description,
-                        json.dumps(definition.examples, ensure_ascii=False),
-                    ),
-                )
+            definition = category.definition
             db.execute(
-                "UPDATE taxonomies SET current_revision=? WHERE owner_id=? AND id=?",
-                (revision, owner_id, taxonomy_id),
+                """INSERT INTO taxonomy_version_categories
+                (owner_id,taxonomy_id,version_id,category_id,position,name,name_key,definition,examples_json)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
+                (
+                    owner_id,
+                    taxonomy_id,
+                    version_id,
+                    category.id,
+                    position,
+                    definition.name,
+                    definition.name.casefold(),
+                    definition.description,
+                    json.dumps(definition.examples, ensure_ascii=False),
+                ),
             )
-            return TaxonomySnapshot(version_id, taxonomy_id, revision, fingerprint, tuple(stored))
+        db.execute(
+            "UPDATE taxonomies SET current_revision=? WHERE owner_id=? AND id=?",
+            (revision, owner_id, taxonomy_id),
+        )
+        return TaxonomySnapshot(version_id, taxonomy_id, revision, fingerprint, tuple(stored))
 
     def _lookup(
         self,
@@ -270,7 +289,10 @@ class TagStore:
         version_id: str,
         assignments: Mapping[str, str],
         classifier: ClassifierVersion,
+        *,
+        replace_carried: bool = False,
     ) -> dict[str, CachedSuggestion]:
+        """Store fresh answers; with ``replace_carried`` they overwrite copied ones."""
         if classifier.normalization_version != 1:
             raise ValueError("Unsupported description normalization version.")
         with closing(self.ledger.connect()) as db, db:
@@ -289,8 +311,15 @@ class TagStore:
                 keyed[key] = name
             existing = self._lookup(db, owner_id, snapshot, list(assignments), classifier)
             covered = {description_key(description) for description in existing}
+            by_key = {description_key(d): found for d, found in existing.items()}
+            carried = self._carried_ids(db, owner_id, [f.id for f in by_key.values()])
             for key, name in keyed.items():
                 if key in covered:
+                    if replace_carried and by_key[key].id in carried:
+                        db.execute(
+                            "UPDATE ai_suggestions SET category_id=?,carried_from=NULL WHERE owner_id=? AND id=?",
+                            (allowed[name], owner_id, by_key[key].id),
+                        )
                     continue
                 db.execute(
                     """INSERT INTO ai_suggestions
@@ -310,6 +339,26 @@ class TagStore:
                     ),
                 )
             return self._lookup(db, owner_id, snapshot, list(assignments), classifier)
+
+    @staticmethod
+    def _carried_ids(db: sqlite3.Connection, owner_id: str, ids: Sequence[str]) -> set[str]:
+        found: set[str] = set()
+        for start in range(0, len(ids), 400):
+            chunk = list(ids[start : start + 400])
+            marks = ",".join("?" for _ in chunk)
+            found.update(
+                row[0]
+                for row in db.execute(
+                    f"SELECT id FROM ai_suggestions WHERE owner_id=? AND carried_from IS NOT NULL AND id IN ({marks})",
+                    (owner_id, *chunk),
+                )
+            )
+        return found
+
+    def carried_suggestion_ids(self, owner_id: str, ids: Sequence[str]) -> set[str]:
+        """Which suggestions were copied across a taxonomy edit instead of freshly asked."""
+        with closing(self.ledger.connect()) as db:
+            return self._carried_ids(db, owner_id, ids)
 
     def clear_suggestions(self, owner_id: str, taxonomy_id: str) -> int:
         with closing(self.ledger.connect()) as db, db:

@@ -1,4 +1,5 @@
 import { cn } from "cn"
+import { ColorDot } from "./color-dot"
 import {
   Select,
   SelectContent,
@@ -11,6 +12,8 @@ interface SelectOption {
   value: string
   label: string
   disabled?: boolean
+  // Optional marker shown before the label, e.g. a category color.
+  color?: string
 }
 
 // Shared single-choice field keeps display labels available before the popup opens.
@@ -45,7 +48,17 @@ export function SelectField({
         aria-label={ariaLabel}
         className={cn("max-w-full min-w-0", className)}
       >
-        <SelectValue />
+        <SelectValue>
+          {(current: unknown) => {
+            const option = options.find((item) => item.value === current)
+            return (
+              <>
+                {option?.color && <ColorDot color={option.color} />}
+                {option?.label ?? ""}
+              </>
+            )
+          }}
+        </SelectValue>
       </SelectTrigger>
       <SelectContent
         align="start"
@@ -58,6 +71,7 @@ export function SelectField({
             value={option.value}
             disabled={option.disabled}
           >
+            {option.color && <ColorDot color={option.color} />}
             {option.label}
           </SelectItem>
         ))}

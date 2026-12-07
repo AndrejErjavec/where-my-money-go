@@ -147,7 +147,7 @@ class ReviewMigrationUpgradeTests(unittest.TestCase):
                     db.execute(
                         "SELECT MAX(version) FROM schema_migrations WHERE component='tags'"
                     ).fetchone()[0],
-                    5,
+                    6,
                 )
                 self.assertEqual(
                     {r[0] for r in db.execute("SELECT origin FROM ledger_review_batches")},

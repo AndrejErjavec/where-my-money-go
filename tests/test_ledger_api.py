@@ -647,6 +647,38 @@ class LedgerApiTests(unittest.TestCase):
         self.assertTrue(all(c["category_id"] == category_id for c in selected["categories"]))
         self.assertEqual(self.provider.calls, [])
 
+    def test_history_filters_by_any_selected_category_or_untagged(self):
+        CategoryCache(self.store.ledger.path).confirm({"SHOP": "Groceries", "CAFE": "Cafés / bars"})
+        self.upload(SHOP + CAFE + INCOME, classify="false")
+        ids = {
+            c["category_name"]: c["category_id"]
+            for c in self.client.get("/api/ledger/dashboard").json()["categories"]
+        }
+        url = "/api/ledger/transactions"
+
+        def names(params):
+            response = self.client.get(url, params=params)
+            self.assertEqual(response.status_code, 200, response.text)
+            page = response.json()
+            self.assertEqual(page["total"], len(page["entries"]))
+            return sorted(row["namen"] for row in page["entries"])
+
+        self.assertEqual(names({"category_id": ids["Groceries"]}), ["SHOP"])
+        both = [ids["Groceries"], ids["Cafés / bars"], ids["Groceries"]]
+        self.assertEqual(names({"category_id": both}), ["CAFE", "SHOP"])
+        self.assertEqual(names({"untagged": "true"}), ["PAY"])
+        self.assertEqual(
+            names({"category_id": ids["Groceries"], "untagged": "true"}), ["PAY", "SHOP"]
+        )
+        self.assertEqual(
+            names({"category_id": both, "direction": "expense", "search": "cafe"}), ["CAFE"]
+        )
+        self.assertEqual(names({}), ["CAFE", "PAY", "SHOP"])
+        self.assertEqual(self.client.get(url, params={"category_id": "foreign"}).status_code, 404)
+        too_many = {"category_id": [ids["Groceries"]] * 101}
+        self.assertEqual(self.client.get(url, params=too_many).status_code, 422)
+        self.assertEqual(self.provider.calls, [])
+
     def test_dashboard_inclusive_dates_unicode_literal_search_and_combined_filters(self):
         rows = SHOP.replace("SHOP", "Živila 100%_test") + CAFE + INCOME
         self.assertEqual(self.upload(rows, classify="false").status_code, 201)

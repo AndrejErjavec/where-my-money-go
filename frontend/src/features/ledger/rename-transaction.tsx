@@ -91,10 +91,6 @@ export function RenameTransaction({
           <Dialog.Title className="text-lg font-semibold">
             Rename transaction
           </Dialog.Title>
-          <Dialog.Description className="text-sm text-muted-foreground">
-            Give this transaction a name you recognize. It applies only to this
-            saved transaction.
-          </Dialog.Description>
           <p className="text-sm break-words">
             Original bank description: {entry.namen}
           </p>

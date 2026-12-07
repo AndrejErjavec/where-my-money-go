@@ -314,9 +314,6 @@ for (const width of [1280, 390]) {
       .click()
     const category = dialog.getByLabel("Category", { exact: true })
     await selectOption(category, "Bank fees")
-    await expect(
-      dialog.getByText(/Applies to 3 matching saved transactions/)
-    ).toBeVisible()
     await dialog
       .getByRole("button", { name: "Save category", exact: true })
       .click()
@@ -327,9 +324,6 @@ for (const width of [1280, 390]) {
     await dialog
       .getByRole("button", { name: "Reload category and scope", exact: true })
       .click()
-    await expect(
-      dialog.getByText(/Applies to 4 matching saved transactions/)
-    ).toBeVisible()
     await expect(category.locator('[data-slot="select-value"]')).toHaveText(
       selectLabel("Bank fees")
     )
@@ -365,3 +359,111 @@ for (const width of [1280, 390]) {
     ).toBe(true)
   })
 }
+
+test("reassign dialog marks one transaction as an internal transfer with Undo", async ({
+  page,
+}) => {
+  const entry = {
+    id: "synthetic",
+    account_id: "default",
+    account_number: "TEST-ACCOUNT",
+    transaction_date: "2026-04-24",
+    booking_date: null,
+    direction: "expense",
+    amount: "12.34",
+    currency: "EUR",
+    namen: "Synthetic bank purpose",
+    counterparty: null,
+    tag: null,
+    tag_stale: false,
+    is_internal_transfer: false,
+    transfer_revision: 0,
+  }
+  const group = {
+    id: "group",
+    namen: entry.namen,
+    direction: entry.direction,
+    counterparty: null,
+    category: "Unknown",
+    transfer: false,
+    reviewed: false,
+    needs_review: true,
+    accepted_from_ai: false,
+    count: 1,
+    revision: "r1",
+  }
+  const bodies: unknown[] = []
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === "/api/ledger/dashboard")
+      return route.fulfill({
+        json: {
+          transactions: { entries: [entry], total: 1, limit: 25, offset: 0 },
+          income: "0.00",
+          expenses: "0.00",
+          currency: "EUR",
+          categories: [],
+        },
+      })
+    if (path === "/api/ledger/transactions")
+      return route.fulfill({
+        json: { entries: [entry], total: 1, offset: 0, limit: 25 },
+      })
+    if (path.endsWith("/category-context"))
+      return route.fulfill({
+        json: { group, categories: ["Unknown"], taxonomy_version: "v1" },
+      })
+    if (path === "/api/ledger/transactions/synthetic/transfer") {
+      bodies.push(route.request().postDataJSON())
+      entry.is_internal_transfer = !entry.is_internal_transfer
+      entry.transfer_revision++
+      return route.fulfill({
+        json: {
+          batch_id: "tb",
+          transaction_id: "synthetic",
+          is_internal_transfer: entry.is_internal_transfer,
+          transfer_revision: entry.transfer_revision,
+        },
+      })
+    }
+    if (path === "/api/ledger/transfer-changes/tb/undo") {
+      entry.is_internal_transfer = false
+      entry.transfer_revision++
+      return route.fulfill({
+        json: {
+          batch_id: null,
+          transaction_id: "synthetic",
+          is_internal_transfer: false,
+          transfer_revision: entry.transfer_revision,
+        },
+      })
+    }
+    return route.fulfill({ json: {} })
+  })
+  await page.goto("/")
+  await page.getByRole("button", { name: "Dashboard" }).first().click()
+  await page
+    .getByRole("button", {
+      name: "Actions for Synthetic bank purpose",
+      exact: true,
+    })
+    .click()
+  await page
+    .getByRole("menuitem", { name: "Reassign category", exact: true })
+    .click()
+  const dialog = page.getByRole("dialog", { name: "Reassign category" })
+  await dialog
+    .getByRole("button", { name: "Mark as internal transfer", exact: true })
+    .click()
+  await expect(dialog.getByText("Marked as internal transfer.")).toBeVisible()
+  expect(bodies).toEqual([{ is_internal_transfer: true, expected_revision: 0 }])
+  await dialog
+    .getByRole("button", { name: "Undo transfer change", exact: true })
+    .click()
+  await expect(
+    dialog.getByText("Previous transfer state restored.")
+  ).toBeVisible()
+  await expect(
+    dialog.getByRole("button", { name: "Mark as internal transfer" })
+  ).toBeVisible()
+})

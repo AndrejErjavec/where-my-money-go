@@ -4,7 +4,7 @@ import {
   TransactionActions,
   type TransactionAction,
 } from "./transaction-details"
-import { categoryColor } from "@/lib/category-color"
+import { useCategoryColors } from "@/features/categories/category-colors"
 import { formatDate } from "@/lib/format-date"
 
 export function TransactionColumns() {
@@ -30,6 +30,7 @@ export function TransactionRow({
   onAction: (action: TransactionAction) => void
   showHistoryDetails?: boolean
 }) {
+  const { colorOf } = useCategoryColors()
   return (
     <TableRow
       className={entry.is_internal_transfer ? "transfer-row" : undefined}
@@ -87,7 +88,7 @@ export function TransactionRow({
               aria-hidden="true"
               className="size-2 shrink-0 rounded-full"
               style={{
-                backgroundColor: categoryColor(entry.tag.category_name),
+                backgroundColor: colorOf(entry.tag.category_name),
               }}
             />
           )}

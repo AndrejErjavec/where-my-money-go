@@ -4,10 +4,13 @@ import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { SelectField } from "@/components/ui/select-field"
 import { errorMessage } from "@/lib/api"
+import { useCategoryColors } from "@/features/categories/category-colors"
 import {
   ledgerCategoryContext,
   saveLedgerReview,
+  setLedgerTransfer,
   undoLedgerReview,
+  undoLedgerTransfer,
   type LedgerCategoryContext,
   type LedgerTransaction,
 } from "@/lib/ledger-api"
@@ -24,6 +27,7 @@ export function ReassignCategory({
   onClose: () => void
 }) {
   const id = useId()
+  const { colorOf } = useCategoryColors()
   const [open, setOpen] = useState(true)
   const [context, setContext] = useState<LedgerCategoryContext>()
   const [category, setCategory] = useState("")
@@ -34,6 +38,14 @@ export function ReassignCategory({
   const [saved, setSaved] = useState(false)
   const [batch, setBatch] = useState<string>()
   const [status, setStatus] = useState("")
+  const [transfer, setTransfer] = useState(entry.is_internal_transfer)
+  const [transferRevision, setTransferRevision] = useState(
+    entry.transfer_revision
+  )
+  const [transferBatch, setTransferBatch] = useState<string>()
+  const [transferBusy, setTransferBusy] = useState(false)
+  const [transferError, setTransferError] = useState("")
+  const [transferStatus, setTransferStatus] = useState("")
   const dirty = category !== (context?.group.category ?? "")
   useEffect(() => {
     let active = true
@@ -99,6 +111,44 @@ export function ReassignCategory({
       setBusy(false)
     }
   }
+  async function changeTransfer(
+    action: () => ReturnType<typeof setLedgerTransfer>,
+    message: string,
+    keepBatch: boolean
+  ) {
+    if (transferBusy) return
+    setTransferBusy(true)
+    setTransferError("")
+    try {
+      const result = await action()
+      setTransfer(result.is_internal_transfer)
+      setTransferRevision(result.transfer_revision)
+      setTransferBatch(keepBatch ? (result.batch_id ?? undefined) : undefined)
+      setTransferStatus(message)
+      onChanged()
+    } catch (reason: unknown) {
+      setTransferError(errorMessage(reason))
+    } finally {
+      setTransferBusy(false)
+    }
+  }
+  function toggleTransfer() {
+    const next = !transfer
+    void changeTransfer(
+      () => setLedgerTransfer(entry.id, next, transferRevision),
+      next ? "Marked as internal transfer." : "Internal transfer mark removed.",
+      true
+    )
+  }
+  function undoTransfer() {
+    if (!transferBatch) return
+    const batchId = transferBatch
+    void changeTransfer(
+      () => undoLedgerTransfer(batchId),
+      "Previous transfer state restored.",
+      false
+    )
+  }
   function refreshContext() {
     setLoading(true)
     setError("")
@@ -123,10 +173,6 @@ export function ReassignCategory({
           <Dialog.Title className="text-lg font-semibold">
             Reassign category
           </Dialog.Title>
-          <Dialog.Description className="text-sm text-muted-foreground">
-            Update the saved category for the matching description, direction
-            and counterparty group.
-          </Dialog.Description>
           <p className="text-sm break-words">
             {entry.display_name ?? entry.namen}
           </p>
@@ -145,6 +191,7 @@ export function ReassignCategory({
                 <Label htmlFor={id}>Category</Label>
                 <SelectField
                   id={id}
+                  className="w-full"
                   value={category}
                   disabled={busy || loading}
                   onValueChange={(value) => setCategory(value)}
@@ -153,25 +200,10 @@ export function ReassignCategory({
                     ...context.categories.map((name) => ({
                       value: name,
                       label: name,
+                      color: colorOf(name),
                     })),
                   ]}
                 />
-              </div>
-              <div className="space-y-1 text-sm text-muted-foreground">
-                <p>
-                  Applies to {context.group.count} matching saved transactions
-                  and future matching imports, including transactions outside
-                  the current filters. Existing transaction-specific category
-                  overrides keep their precedence.
-                </p>
-                <p className="break-words">
-                  Original: {context.group.namen} ·{" "}
-                  {context.group.direction === "income" ? "Income" : "Expense"}{" "}
-                  · {context.group.counterparty ?? "No counterparty"}
-                </p>
-                <p>
-                  Current group category: {context.group.category ?? "Mixed"}
-                </p>
               </div>
               <div className="flex flex-wrap justify-end gap-2">
                 <Button
@@ -193,6 +225,49 @@ export function ReassignCategory({
               </div>
             </form>
           )}
+          <section
+            aria-labelledby={`${id}-transfer`}
+            className="space-y-2 border-t pt-4"
+          >
+            <h3 id={`${id}-transfer`} className="text-sm font-medium">
+              Internal transfer
+            </h3>
+            <p className="text-sm">
+              Currently: {transfer ? "Internal transfer" : "Not a transfer"}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={transferBusy}
+                onClick={toggleTransfer}
+              >
+                {transfer
+                  ? "Unmark internal transfer"
+                  : "Mark as internal transfer"}
+              </Button>
+              {transferBatch && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={transferBusy}
+                  onClick={undoTransfer}
+                >
+                  Undo transfer change
+                </Button>
+              )}
+            </div>
+            {transferStatus && (
+              <p role="status" className="text-sm">
+                {transferStatus}
+              </p>
+            )}
+            {transferError && (
+              <p role="alert" className="text-sm text-destructive">
+                {transferError}
+              </p>
+            )}
+          </section>
           {error && (
             <div className="space-y-2">
               <p role="alert" className="text-sm text-destructive">

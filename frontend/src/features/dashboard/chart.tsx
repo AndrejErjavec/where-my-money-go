@@ -1,6 +1,6 @@
 import { CaretDownIcon } from "@phosphor-icons/react"
 import type { LedgerDashboard } from "@/lib/ledger-api"
-import { categoryColor } from "@/lib/category-color"
+import { useCategoryColors } from "@/features/categories/category-colors"
 
 export type Category = LedgerDashboard["categories"][number]
 function cents(amount: string) {
@@ -20,6 +20,7 @@ export function CategoryChart({
   currency: string
   onSelect: (category: Category) => void
 }) {
+  const { colorOf } = useCategoryColors()
   const ordered = [...categories].sort((left, right) => {
     const a = cents(left.amount)
     const b = cents(right.amount)
@@ -50,7 +51,7 @@ export function CategoryChart({
             backgroundColor:
               category.category_id === null
                 ? undefined
-                : categoryColor(category.category_name),
+                : colorOf(category.category_name),
           }}
         />
         <span className="min-w-0 text-[13px] font-semibold break-words">
@@ -59,7 +60,7 @@ export function CategoryChart({
             <span
               style={{
                 width: `${share(category.amount)}%`,
-                backgroundColor: categoryColor(category.category_name),
+                backgroundColor: colorOf(category.category_name),
               }}
             />
           </span>
@@ -115,7 +116,7 @@ export function CategoryChart({
                 backgroundColor:
                   category.category_id === null
                     ? undefined
-                    : categoryColor(category.category_name),
+                    : colorOf(category.category_name),
               }}
               aria-label={`${title}: ${category.category_name}, ${category.amount} EUR`}
               onClick={() => onSelect(category)}

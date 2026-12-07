@@ -7,16 +7,11 @@ import {
 import { RetryTagging } from "@/features/ledger/retry-tagging"
 import { AcceptSuggestions } from "@/features/ledger/accept-suggestions"
 import { Button } from "@/components/ui/button"
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { useCategoryOptions } from "@/features/categories/category-colors"
 import { SelectField } from "@/components/ui/select-field"
 import {
   Table,
@@ -130,6 +125,7 @@ export function ReviewPanel({
       (entry) => !filters.needs_review || !skipped.has(entry.id)
     ) ?? []
   const categories = page?.categories ?? []
+  const categoryOptions = useCategoryOptions(categories)
   const transactionCount = [...drafts.values()].reduce(
     (sum, draft) =>
       sum +
@@ -266,10 +262,6 @@ export function ReviewPanel({
           <CardTitle role="heading" aria-level={2}>
             Review transaction tags
           </CardTitle>
-          <CardDescription>
-            Review saved transactions by description, direction and
-            counterparty. Category choices update reusable tag memory.
-          </CardDescription>
         </div>
         <Button
           variant="outline"
@@ -360,11 +352,6 @@ export function ReviewPanel({
           }}
           onDirection={(direction) => filter({ direction: direction ?? "" })}
         />
-        <p className="text-xs text-muted-foreground">
-          Group date sorting uses the newest or oldest member date; amount
-          sorting uses the highest or lowest signed member amount. Filters do
-          not change the scope of a group edit.
-        </p>
         <div>
           <Button
             variant="outline"
@@ -386,13 +373,7 @@ export function ReviewPanel({
               id="review-tag"
               value={filters.category}
               onValueChange={(value) => filter({ category: value })}
-              options={[
-                { value: "", label: "All tags" },
-                ...categories.map((category) => ({
-                  value: category,
-                  label: category,
-                })),
-              ]}
+              options={[{ value: "", label: "All tags" }, ...categoryOptions]}
             />
           </div>
           <div className="space-y-2">
@@ -429,16 +410,6 @@ export function ReviewPanel({
             />
           </div>
         </div>
-        <p className="text-sm text-muted-foreground">
-          Filters find groups containing matching transactions; edits apply to
-          the full group, including transactions outside those filters.
-        </p>
-        <p className="text-sm text-muted-foreground">
-          Each row is an exact description, direction and counterparty group.
-          Changes apply to the displayed transaction count. Category rules also
-          apply to future matches. Transfer markers affect saved transactions
-          only.
-        </p>
         <div
           className={`flex flex-wrap items-center gap-3 rounded-lg p-3 ${selection.size ? "review-bulk" : "bg-muted/60"}`}
         >
@@ -474,10 +445,7 @@ export function ReviewPanel({
                 onValueChange={(value) => setBulkTag(value)}
                 options={[
                   { value: "", label: "Choose category…" },
-                  ...categories.map((category) => ({
-                    value: category,
-                    label: category,
-                  })),
+                  ...categoryOptions,
                 ]}
               />
               <Button
@@ -624,10 +592,7 @@ export function ReviewPanel({
                           label: "Mixed categories",
                           disabled: true,
                         },
-                        ...categories.map((category) => ({
-                          value: category,
-                          label: category,
-                        })),
+                        ...categoryOptions,
                       ]}
                     />
                     <Label
@@ -882,10 +847,6 @@ function GroupTransactions({
               setFilters((previous) => ({ ...previous, sort, offset: 0 }))
             }
           />
-          <p className="text-xs text-muted-foreground">
-            {group.direction === "income" ? "Income" : "Expense"} transactions
-            in this group. Amount sorting uses signed values.
-          </p>
           {page && !loading && !page.entries.length && (
             <p>No transactions match these filters.</p>
           )}

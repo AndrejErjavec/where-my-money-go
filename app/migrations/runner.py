@@ -8,7 +8,7 @@ from typing import Literal
 Component = Literal["cache", "review", "ledger", "tags"]
 MIGRATIONS = {
     "tags": tuple(
-        Path(__file__).with_name(f"tags_{version:03}.sql") for version in (1, 2, 3, 4, 5)
+        Path(__file__).with_name(f"tags_{version:03}.sql") for version in (1, 2, 3, 4, 5, 6)
     ),
     "cache": (Path(__file__).with_name("cache_001.sql"),),
     "review": (Path(__file__).with_name("review_001.sql"),),

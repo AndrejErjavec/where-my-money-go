@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Respon
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from app.category_colors import COLOR_PATTERN
 from app.classification_service import ClassificationResult, ProviderResponse
 from app.import_rules import MAX_UPLOAD_BYTES, ImportResult
 from app.ledger import DEFAULT_ACCOUNT_ID, LOCAL_OWNER_ID
@@ -37,7 +38,8 @@ from app.ledger_service import LedgerService, RetryOutcome, UploadOutcome
 from app.migrations.runner import MigrationError
 from app.tag_resolution import TagRevisionConflict
 from app.tag_store import TagStore
-from app.taxonomy import TaxonomyConflict, TaxonomySnapshot
+from app.taxonomy import CategoryDefinition, TaxonomyConflict, TaxonomySnapshot
+from app.taxonomy_editor import CategoryEdit, RetagScope, TaxonomyEditResult, TaxonomyView
 
 router = APIRouter(prefix="/api/ledger", tags=["ledger"])
 
@@ -267,6 +269,8 @@ def transactions(
     search: Annotated[str, Query(max_length=200)] = "",
     sort: TransactionSort = "date_desc",
     transaction_id: Annotated[list[str] | None, Query(max_length=100)] = None,
+    category_id: Annotated[list[str] | None, Query(max_length=100)] = None,
+    untagged: bool = False,
 ) -> TransactionPage:
     with translate_errors():
         return service.history(
@@ -279,6 +283,8 @@ def transactions(
             date_to=date_to,
             direction=direction,
             transaction_ids=transaction_id,
+            category_ids=category_id,
+            untagged=untagged,
             search=search,
             sort=sort,
         )
@@ -495,3 +501,144 @@ def ledger_review_accept(body: ReviewAcceptRequest, service: Service) -> ReviewS
 def ledger_review_undo(batch_id: str, service: Service) -> ReviewSaved:
     with translate_errors():
         return service.undo_review(batch_id)
+
+
+class CategoryResponse(BaseModel):
+    id: str
+    name: str
+    description: str
+    examples: list[str]
+    color: str
+    transaction_count: int
+
+
+class TaxonomyResponse(BaseModel):
+    taxonomy_id: str
+    version_id: str
+    revision: int
+    categories: list[CategoryResponse]
+
+    @classmethod
+    def from_view(cls, view: TaxonomyView) -> TaxonomyResponse:
+        return cls(
+            taxonomy_id=view.snapshot.taxonomy_id,
+            version_id=view.snapshot.id,
+            revision=view.snapshot.revision,
+            categories=[
+                CategoryResponse(
+                    id=c.id,
+                    name=c.definition.name,
+                    description=c.definition.description,
+                    examples=list(c.definition.examples),
+                    color=c.color,
+                    transaction_count=c.transaction_count,
+                )
+                for c in view.categories
+            ],
+        )
+
+
+class RemovedCategoryResponse(BaseModel):
+    id: str
+    name: str
+    transaction_count: int
+
+
+class TaxonomyEditResponse(BaseModel):
+    taxonomy: TaxonomyResponse
+    changed: bool
+    added: list[str]
+    removed: list[RemovedCategoryResponse]
+    cleared_decisions: int
+
+    @classmethod
+    def from_result(cls, result: TaxonomyEditResult) -> TaxonomyEditResponse:
+        return cls(
+            taxonomy=TaxonomyResponse.from_view(result.view),
+            changed=result.changed,
+            added=list(result.added),
+            removed=[
+                RemovedCategoryResponse(id=r.id, name=r.name, transaction_count=r.transaction_count)
+                for r in result.removed
+            ],
+            cleared_decisions=result.cleared_decisions,
+        )
+
+
+class CategoryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    name: Annotated[str, Field(min_length=1, max_length=80)]
+    description: Annotated[str, Field(min_length=1, max_length=500)]
+    examples: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=80)]], Field(max_length=10)
+    ] = []
+    color: Annotated[str, Field(pattern=COLOR_PATTERN.pattern)] | None = None
+
+
+class TaxonomyEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Annotated[int, Field(strict=True, ge=1)]
+    categories: Annotated[list[CategoryRequest], Field(min_length=1, max_length=100)]
+
+
+@router.get("/taxonomy")
+def get_taxonomy(service: Service) -> TaxonomyResponse:
+    with translate_errors():
+        return TaxonomyResponse.from_view(service.taxonomy_view())
+
+
+@router.put("/taxonomy")
+def edit_taxonomy(body: TaxonomyEditRequest, service: Service) -> TaxonomyEditResponse:
+    with translate_errors():
+        result = service.edit_taxonomy(
+            body.expected_revision,
+            [
+                CategoryEdit(
+                    c.id, CategoryDefinition(c.name, c.description, tuple(c.examples)), c.color
+                )
+                for c in body.categories
+            ],
+        )
+        return TaxonomyEditResponse.from_result(result)
+
+
+class RetagPreviewResponse(BaseModel):
+    scope: RetagScope
+    transactions: int
+    descriptions: int
+    estimated_api_calls: int
+
+
+@router.get("/taxonomy/retag-preview")
+def retag_preview(service: Service, scope: RetagScope = "all") -> RetagPreviewResponse:
+    with translate_errors():
+        preview = service.retag_preview(scope)
+        return RetagPreviewResponse(
+            scope=preview.scope,
+            transactions=preview.transactions,
+            descriptions=preview.descriptions,
+            estimated_api_calls=preview.estimated_api_calls,
+        )
+
+
+class RetagRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    taxonomy_version: Annotated[str, Field(min_length=1, max_length=128)]
+    scope: RetagScope
+    max_batches: Annotated[int, Field(strict=True, ge=1, le=4)] = 4
+
+
+@router.post("/taxonomy/retag")
+def retag(body: RetagRequest, service: Service) -> ReviewClassifyResponse:
+    with translate_errors():
+        scope, result = service.retag(
+            body.taxonomy_version, body.scope, max_batches=body.max_batches
+        )
+        classification = ClassificationResponse.from_result(result)
+        assert classification is not None
+        return ReviewClassifyResponse(
+            selected_count=scope.selected_count,
+            pending_count=scope.pending_count,
+            classification=classification,
+        )

@@ -194,9 +194,6 @@ test("real ledger import, retry, deduplication and filtered dashboard survive re
     name: "Reassign category",
     exact: true,
   })
-  await expect(
-    categoryDialog.getByText(/Applies to 1 matching saved transactions/)
-  ).toBeVisible()
   await selectOption(
     categoryDialog.getByLabel("Category", { exact: true }),
     "Unknown"

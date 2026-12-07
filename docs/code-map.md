@@ -24,6 +24,8 @@ Entry point: `app.main:app` (`uvicorn app.main:app`). Layering: HTTP handler →
 | `classification_service.py` | Bounded AI classification, safe response diagnostics and outcome logging; never runs on recategorize | `test_classification_service.py` |
 | `ai_provider.py` | Provider adapter (`LedgerAIProvider`); payload is NAMEN + taxonomy only | `test_classification_service.py` |
 | `ledger_review.py` | Atomic combined category + transfer review save, revision conflicts, Undo; accept-AI-tags preview/batch and owner-scoped untagged selection | `test_ledger_review.py` |
+| `taxonomy_editor.py` | Atomic category edit (rename, add, recolor, delete) with tag re-resolution, AI-suggestion carry-forward, deletion clean-up and re-tag candidate selection | `test_taxonomy_editor.py` |
+| `category_colors.py` | Pure color rules: validation, legacy chart colors, distinct automatic assignment | `test_taxonomy_editor.py` |
 | `transfer_store.py` | Per-transaction own-account transfer markers and Undo | `test_transfers.py` |
 | `transaction_names.py` | Per-transaction display names with independent revision | `test_transaction_names.py` |
 
@@ -51,11 +53,11 @@ Applied files are immutable; add a new numbered file instead of editing one. Tes
 | cache | `cache_001` | Legacy confirmed categories |
 | review | `review_001` | Legacy review imports, observations, decisions, batches |
 | ledger | `ledger_001` owners/accounts/imports/transactions; `_002` account number; `_003` `is_internal_transfer` + transfer history; `_004` `display_name` | Permanent ledger |
-| tags | `tags_001` taxonomies/suggestions; `_002` transaction overrides; `_003` combined review batches; `_004` taxonomy scope and stable category identity; `_005` review batch `origin` (`person` or `ai_accept`) | Tag memory and combined review |
+| tags | `tags_001` taxonomies/suggestions; `_002` transaction overrides; `_003` combined review batches; `_004` taxonomy scope and stable category identity; `_005` review batch `origin` (`person` or `ai_accept`); `_006` `category_colors`, `ai_suggestions.carried_from`, `taxonomy_change_log` | Tag memory and combined review |
 
 ### HTTP routes
 
-Ledger (`ledger_api.py`, prefix `/api/ledger`): `GET /context`; upload `POST` (imports; `detect_account` picks or creates the account from RAČUN); `GET /imports/{id}`; `POST /imports/{id}/classify`; `GET /transactions` (search, sort and direction before pagination); `GET /dashboard`; `GET /transactions/{id}/category-context`; `PUT /transactions/{id}/name`; `PUT /transactions/{id}/transfer`; `POST /transfer-changes/{batch}/undo`; `GET /review/groups` (filters include `import_id`, `unreviewed`, `accepted_from_ai`, member-date/amount sort); `GET /review/accept-preview`; `POST /review/accept`; `POST /review/classify` (explicit bounded AI tagging of untagged group members); `GET /review/groups/{group}/transactions` (search and sort within the fixed group); `POST /review/changes`; `POST /review/changes/{batch}/undo`.
+Ledger (`ledger_api.py`, prefix `/api/ledger`): `GET /context`; upload `POST` (imports; `detect_account` picks or creates the account from RAČUN); `GET /imports/{id}`; `POST /imports/{id}/classify`; `GET /transactions` (search, sort, direction and any-of `category_id`/`untagged` before pagination); `GET /dashboard`; `GET /transactions/{id}/category-context`; `GET|PUT /taxonomy` (categories with colors; atomic edit); `GET /taxonomy/retag-preview`; `POST /taxonomy/retag` (explicit bounded AI re-tag, never touches human decisions); `PUT /transactions/{id}/name`; `PUT /transactions/{id}/transfer`; `POST /transfer-changes/{batch}/undo`; `GET /review/groups` (filters include `import_id`, `unreviewed`, `accepted_from_ai`, member-date/amount sort); `GET /review/accept-preview`; `POST /review/accept`; `POST /review/classify` (explicit bounded AI tagging of untagged group members); `GET /review/groups/{group}/transactions` (search and sort within the fixed group); `POST /review/changes`; `POST /review/changes/{batch}/undo`.
 
 Legacy (`main.py`): `GET /health`, `POST /api/categorize`, `POST /api/cache/confirm`, `GET|PUT /api/cache/categories`, `PUT /api/cache/categories/batch`, `GET /api/review/groups`, `POST /api/review/changes`, `POST /api/review/changes/{batch}/undo`, `POST /api/recategorize/cache`.
 
@@ -72,9 +74,10 @@ Legacy (`main.py`): `GET /health`, `POST /api/categorize`, `POST /api/cache/conf
 | `lib/pwa.ts`, `public/sw.js`, `public/offline.html`, `public/manifest.webmanifest`, `public/icons/` | Production PWA registration, install metadata/icons and a data-free offline reconnect page; API responses are never cached | `e2e/pwa.spec.ts`, backend `test_frontend_assets.py` |
 | `index.css`, `assets/fonts/` | Design tokens, local licensed Inter/Manrope fonts, responsive and dark appearance | `e2e/workflows.spec.ts` |
 | `lib/category-color.ts` | Stable category colors for bands and transaction chips (presentation only) | `e2e/dashboard.spec.ts` |
-| `components/ui/` | shadcn-style primitives; no domain knowledge | none |
+| `components/ui/` | shadcn-style primitives (incl. `multi-select-field`); no domain knowledge | none |
 | `features/ledger/transaction-filters.tsx` | Shared search, signed amount/value-date sorting and optional type selector for all ledger lists | `e2e/ledger.spec.ts`, `e2e/dashboard.spec.ts`, `e2e/workflows.spec.ts` |
-| `features/ledger/` | Import (`ledger-panel`, `use-ledger-upload`, `accept-suggestions`), duplicates, history, row/detail views, rename, reassign category, `retry-tagging.tsx` Review AI action/activity log | `e2e/ledger.spec.ts`, `e2e/transaction-names.spec.ts`, `e2e/review-tagging.spec.ts` |
+| `features/ledger/` | Import (`ledger-panel`, `use-ledger-upload`, `accept-suggestions`), duplicates, history (incl. category multi-select filter), row/detail views, rename, reassign category, `retry-tagging.tsx` Review AI action/activity log | `e2e/ledger.spec.ts`, `e2e/transaction-names.spec.ts`, `e2e/review-tagging.spec.ts` |
+| `features/categories/` | Categories page: searchable `category-list` plus `category-editor` (list-and-editor layout, sticky save bar; `categories-page` owns drafts, pure `category-draft` holds status/search/sort/validation), post-save `retag-offer`, shared server colors (`category-colors` provider/hooks) and `category-badge` | `tests/category-draft.test.ts`, `e2e/categories.spec.ts` |
 | `features/dashboard/` | Filters, split totals, category bands and mini-bars, transaction list | `tests/dashboard.test.ts`, `e2e/dashboard.spec.ts` |
 
 Real-API browser check: `e2e/ledger.integration.ts` with `playwright.ledger.config.ts` and `tests/ledger_browser_server.py` (disposable database, stub provider). Other Playwright specs mock the API. The standard Playwright configuration also runs `e2e/pwa.spec.ts` against its owned production build/preview on port 5177; it checks installability, offline cache privacy, reconnect, development isolation and waiting updates.

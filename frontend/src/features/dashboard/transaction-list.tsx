@@ -88,11 +88,6 @@ export function TransactionList({
           onSort={(sort) => filter({ sort })}
           onDirection={(direction) => filter({ direction })}
         />
-        <p className="text-xs text-muted-foreground">
-          Search names, original descriptions or counterparties within the
-          selected dates and category. Search, sorting and type filtering affect
-          this list only. Amount sorting uses signed values.
-        </p>
         <div className="min-h-5 text-sm" aria-live="polite">
           {loading && <p role="status">Updating transactions…</p>}
           {error && (

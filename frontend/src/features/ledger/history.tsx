@@ -1,15 +1,11 @@
 import type { TransactionAction } from "@/features/ledger/transaction-details"
-import { useEffect, useId, useState } from "react"
+import { useEffect, useId, useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { MultiSelectField } from "@/components/ui/multi-select-field"
+import { useCategoryColors } from "@/features/categories/category-colors"
 import {
   TransactionFilters,
   transactionSortOptions,
@@ -22,6 +18,10 @@ import {
   type HistoryOptions,
   type LedgerHistory,
 } from "@/lib/ledger-api"
+
+// Option value for transactions without a valid category; category IDs are
+// server-generated and never take this form.
+const UNTAGGED = "__untagged__"
 
 export function LedgerHistoryPanel({
   refreshToken,
@@ -45,12 +45,39 @@ export function LedgerHistoryPanel({
     error?: string
   }>()
   const [reload, setReload] = useState(0)
-  const key = JSON.stringify([filters, refreshToken, reload])
+  const { categories } = useCategoryColors()
+  // A selected category may have been deleted since it was chosen; asking for
+  // it would fail, so the request only names categories that still exist.
+  const query = useMemo<HistoryOptions>(() => {
+    if (!filters.category_id || categories.length === 0) return filters
+    const known = new Set(categories.map((category) => category.id))
+    const category_id = filters.category_id.filter((id) => known.has(id))
+    return {
+      ...filters,
+      category_id: category_id.length ? category_id : undefined,
+    }
+  }, [filters, categories])
+  const categoryOptions = useMemo(
+    () => [
+      { value: UNTAGGED, label: "Untagged", color: null },
+      ...categories.map((category) => ({
+        value: category.id,
+        label: category.name,
+        color: category.color,
+      })),
+    ],
+    [categories]
+  )
+  const selectedCategories = [
+    ...(query.untagged ? [UNTAGGED] : []),
+    ...(query.category_id ?? []),
+  ]
+  const key = JSON.stringify([query, refreshToken, reload])
   const loading = result?.key !== key
   useEffect(() => {
     if (!active) return
     let current = true
-    ledgerHistory(filters)
+    ledgerHistory(query)
       .then((page) => {
         if (current) setResult({ key, page })
       })
@@ -65,7 +92,7 @@ export function LedgerHistoryPanel({
     return () => {
       current = false
     }
-  }, [active, filters, key])
+  }, [active, query, key])
   const page = result?.page
   const error = loading ? "" : result?.error
   function filter(update: Partial<HistoryOptions>) {
@@ -76,9 +103,6 @@ export function LedgerHistoryPanel({
       <CardHeader className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <CardTitle id={`${id}-heading`}>{title}</CardTitle>
-          <CardDescription>
-            History stays available after you close the page.
-          </CardDescription>
         </div>
         <Button
           variant="outline"
@@ -97,6 +121,27 @@ export function LedgerHistoryPanel({
           onSearch={(search) => filter({ search: search || undefined })}
           onSort={(sort) => filter({ sort })}
           onDirection={(direction) => filter({ direction })}
+          extra={
+            <div className="min-w-0 space-y-2">
+              <Label htmlFor={`${id}-categories`}>Categories</Label>
+              <MultiSelectField
+                id={`${id}-categories`}
+                className="w-full"
+                placeholder="All categories"
+                value={selectedCategories}
+                options={categoryOptions}
+                onValueChange={(values) => {
+                  const category_id = values.filter(
+                    (value) => value !== UNTAGGED
+                  )
+                  filter({
+                    category_id: category_id.length ? category_id : undefined,
+                    untagged: values.includes(UNTAGGED) || undefined,
+                  })
+                }}
+              />
+            </div>
+          }
         />
         <div className="flex flex-wrap gap-3">
           <div className="space-y-2">

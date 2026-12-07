@@ -329,11 +329,20 @@ class LedgerTagTests(unittest.TestCase):
         )
         old.store_suggestions("local", snapshot.id, {"SHOP": "Food"}, CLASSIFIER)
         import_csv(old.ledger, self.raw, owner_id="local", account_id="default")
+        columns = "id,version_id,taxonomy_fingerprint,description_key,category_id,model"
         with closing(old.ledger.connect()) as db:
             before = list(db.iterdump())
+            suggestions = db.execute(f"SELECT {columns} FROM ai_suggestions").fetchall()
         migrated = TagStore(path)
         with closing(migrated.ledger.connect()) as db:
             after = list(db.iterdump())
-            self.assertTrue(all(line in after for line in before))
+            # tags_006 adds a column to ai_suggestions, so compare its rows by value.
+            self.assertTrue(all(line in after for line in before if "ai_suggestions" not in line))
+            self.assertEqual(
+                db.execute(f"SELECT {columns} FROM ai_suggestions").fetchall(), suggestions
+            )
+            self.assertEqual(
+                [r[0] for r in db.execute("SELECT carried_from FROM ai_suggestions")], [None]
+            )
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.assertEqual(migrated.current_taxonomy("local", snapshot.taxonomy_id), snapshot)

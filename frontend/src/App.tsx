@@ -4,6 +4,7 @@ import {
   UploadSimpleIcon,
   ListChecksIcon,
   ClockIcon,
+  TagIcon,
   ShieldCheckIcon,
   SparkleIcon,
 } from "@phosphor-icons/react"
@@ -34,6 +35,8 @@ import { DashboardPanel } from "@/features/dashboard/dashboard"
 import { RenameTransaction } from "@/features/ledger/rename-transaction"
 import type { TransactionAction } from "@/features/ledger/transaction-details"
 import { ReassignCategory } from "@/features/ledger/reassign-category"
+import { CategoriesPage } from "@/features/categories/categories-page"
+import { CategoryColorsProvider } from "@/features/categories/category-colors"
 
 import { TransactionList } from "@/features/dashboard/transaction-list"
 import type { DashboardScope } from "@/features/dashboard/use-dashboard-query"
@@ -65,6 +68,14 @@ const views = [
       "A little clarity for every transaction. Your decisions always come first.",
   },
   {
+    id: "categories",
+    label: "Categories",
+    icon: TagIcon,
+    color: "#a8d8ff",
+    subtitle:
+      "Rename, add or delete categories and choose the color each one wears everywhere.",
+  },
+  {
     id: "history",
     label: "History",
     icon: ClockIcon,
@@ -79,11 +90,13 @@ type View = (typeof views)[number]["id"]
 export default function App() {
   return (
     <TooltipProvider>
-      <SidebarProvider
-        style={{ "--sidebar-width": "264px" } as React.CSSProperties}
-      >
-        <Dashboard />
-      </SidebarProvider>
+      <CategoryColorsProvider>
+        <SidebarProvider
+          style={{ "--sidebar-width": "264px" } as React.CSSProperties}
+        >
+          <Dashboard />
+        </SidebarProvider>
+      </CategoryColorsProvider>
     </TooltipProvider>
   )
 }
@@ -310,6 +323,12 @@ function Dashboard() {
                     refreshToken={refreshToken}
                     active={view === "history"}
                     onAction={setTransactionAction}
+                  />
+                )}
+                {item.id === "categories" && (
+                  <CategoriesPage
+                    active={view === "categories"}
+                    onChanged={refresh}
                   />
                 )}
                 {item.id === "review" && (
