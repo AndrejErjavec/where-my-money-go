@@ -84,7 +84,7 @@ Real-API browser check: `e2e/ledger.integration.ts` with `playwright.ledger.conf
 
 ## Docs
 
-Deployment: root `Dockerfile` (frontend/dependency/runtime stages), `.dockerignore` (allowlisted context), `compose.yaml` (single container and durable volume), `.github/workflows/container.yml` (push/PR image build and smoke test), `deploy/container_smoke.py` (isolated synthetic import and recreation check). `.github/workflows/ci.yml` runs backend checks only; frontend and browser checks are local.
+Deployment: root `Dockerfile` (frontend/dependency/runtime stages), `.dockerignore` (allowlisted context), `compose.yaml` (single container and durable volume), `.github/workflows/container.yml` (push/PR image build and smoke test; main/`v*` pushes publish a multi-arch image to GHCR), `deploy/container_smoke.py` (isolated synthetic import and recreation check). `.github/workflows/ci.yml` runs backend checks only; frontend and browser checks are local.
 
 | Doc | Use when |
 | --- | --- |

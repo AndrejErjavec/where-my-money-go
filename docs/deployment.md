@@ -34,15 +34,15 @@ Terminate TLS at that proxy; forward requests to localhost:8000, allow the suppo
 python3 deploy/container_smoke.py transaction-categorizer:local
 ```
 
-Push/manual runs upload the tested image as `container-<commit SHA>` for seven days. The current workflow builds the runner's Linux architecture (`amd64` on `ubuntu-latest`); an ARM server needs an ARM build or a separately configured multi-platform workflow. The artifact is a transfer aid, not a durable release registry. Download and extract the artifact, then load and retag on a matching-architecture host:
+After the smoke test passes, pushes to `main` and `v*` tags publish a multi-architecture (`linux/amd64`, `linux/arm64`) image to GitHub Container Registry as `ghcr.io/<owner>/<repo>` (owner/repo lowercased) with tags `sha-<full commit SHA>`, `latest` (default branch) and the semantic version for `vX.Y.Z` tags. Pull requests and other branches build and test only; they never receive registry credentials. The smoke test runs on the runner's `amd64` image only; the `arm64` image is built under QEMU and is not smoke-tested in CI. Publishing uses the workflow's `GITHUB_TOKEN` with `packages: write`; the package is private by default. Grant the server access (a read-only token with `read:packages` used with `docker login ghcr.io`) or change package visibility in GitHub settings deliberately. Deploy by immutable SHA tag, not `latest`:
 
 ```bash
-gzip -dc container-image.tar.gz | docker load
-docker tag transaction-categorizer:ci transaction-categorizer:release-COMMIT_SHA
-APP_IMAGE=transaction-categorizer:release-COMMIT_SHA docker compose up -d --no-build
+docker login ghcr.io
+APP_IMAGE=ghcr.io/OWNER/REPO:sha-COMMIT_SHA docker compose pull
+APP_IMAGE=ghcr.io/OWNER/REPO:sha-COMMIT_SHA docker compose up -d --no-build
 ```
 
-Use the actual commit SHA in the release tag and persist `APP_IMAGE` in the host deployment environment for subsequent commands. No registry credentials, publishing, remote rollout or live database operation is performed by CI. Registry destination, access controls and long-term release retention remain deployment decisions. `ci.yml` runs only backend checks; run `make check-frontend` and `make check-browser` locally before a release. A container artifact alone is not evidence that those checks passed. Require both workflows to succeed before release.
+Use the actual lowercase owner/repo and full commit SHA, and persist `APP_IMAGE` in the host deployment environment. Registry retention, access controls and package visibility remain deployment decisions; CI performs no remote rollout or live database operation. `ci.yml` runs only backend checks; run `make check-frontend` and `make check-browser` locally before a release. A published image alone is not evidence that those checks passed. Require both workflows to succeed before release.
 
 ## Production database migration plan (not executed)
 
