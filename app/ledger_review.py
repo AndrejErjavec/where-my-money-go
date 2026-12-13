@@ -17,6 +17,7 @@ from app.ledger_models import (
     ReviewSort,
     TransactionPage,
     TransactionSort,
+    TransactionSource,
     TransferConflict,
 )
 from app.ledger_queries import LedgerQueries
@@ -204,6 +205,7 @@ class LedgerReview:
         limit: int = 50,
         offset: int = 0,
         sort: ReviewSort = "group_size",
+        source: TransactionSource | None = None,
     ) -> ReviewPage:
         if date_from and date_to and date_from > date_to:
             raise ValueError("From date must not be later than to date.")
@@ -229,12 +231,15 @@ class LedgerReview:
             query, params = self._group_query(db, snapshot)
             where = ["1"]
             values: list[str | int] = list(params)
-            if account_id or date_from or date_to:
-                conditions = ["owner_id=?"]
+            if account_id or date_from or date_to or source:
+                conditions = ["owner_id=?", "deleted_at IS NULL"]
                 values.append(LOCAL_OWNER_ID)
                 if account_id:
                     conditions.append("account_id=?")
                     values.append(account_id)
+                if source:
+                    conditions.append("source=?")
+                    values.append(source)
                 if date_from:
                     conditions.append("transaction_date>=?")
                     values.append(date_from.isoformat())
@@ -376,7 +381,8 @@ class LedgerReview:
         with closing(self.store.ledger.connect()) as db:
             db.execute("BEGIN")
             transaction = db.execute(
-                "SELECT namen,direction,counterparty FROM transactions WHERE owner_id=? AND id=?",
+                "SELECT namen,direction,counterparty FROM transactions WHERE owner_id=? AND id=? "
+                "AND deleted_at IS NULL",
                 (LOCAL_OWNER_ID, transaction_id),
             ).fetchone()
             if transaction is None:
@@ -403,13 +409,17 @@ class LedgerReview:
         *,
         search: str = "",
         sort: TransactionSort = "date_desc",
+        source: TransactionSource | None = None,
     ) -> TransactionPage:
         with closing(self.store.ledger.connect()) as db:
             db.execute("BEGIN")
             query, params = self._query(db, snapshot)
-            query, params = self.queries.search_transactions(
-                db, f"SELECT * FROM ({query}) WHERE context=?", (*params, identity), search
-            )
+            query = f"SELECT * FROM ({query}) WHERE context=?"
+            params = (*params, identity)
+            if source:
+                query = f"SELECT * FROM ({query}) WHERE source=?"
+                params = (*params, source)
+            query, params = self.queries.search_transactions(db, query, params, search)
             return self.queries._page(db, query, params, limit, offset, sort)
 
     def _refresh(
@@ -428,139 +438,146 @@ class LedgerReview:
     ) -> ReviewSaved:
         if not edits or len({e.id for e in edits}) != len(edits):
             raise ValueError("Select each group once in a nonempty batch.")
-        batch = uuid4().hex
         with closing(self.store.ledger.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if (
-                self.store._snapshot(db, LOCAL_OWNER_ID, snapshot.id).revision
-                != db.execute(
-                    "SELECT current_revision FROM taxonomies WHERE owner_id=? AND id=?",
-                    (LOCAL_OWNER_ID, snapshot.taxonomy_id),
-                ).fetchone()[0]
-            ):
-                raise TaxonomyConflict("Taxonomy changed; refresh before saving.")
-            query, params = self._group_query(db, snapshot)
-            groups = {row["id"]: self._group(row, snapshot.id) for row in db.execute(query, params)}
-            for edit in edits:
-                if edit.id not in groups or groups[edit.id].revision != edit.revision:
-                    raise TransferConflict(
-                        "A group or its transactions changed; refresh before saving. Your edits were not saved."
-                    )
-                if edit.category is not None and edit.category not in {
-                    c.definition.name for c in snapshot.categories
-                }:
-                    raise ValueError("Choose a category from the current taxonomy.")
-                if edit.category is None and edit.transfer is None and not edit.transfers:
-                    raise ValueError("A review edit must change a category or transfer decision.")
-            db.execute(
-                "INSERT INTO ledger_review_batches(id,owner_id,taxonomy_id,version_id,origin) VALUES (?,?,?,?,?)",
-                (batch, LOCAL_OWNER_ID, snapshot.taxonomy_id, snapshot.id, origin),
-            )
-            for edit in edits:
-                group = groups[edit.id]
-                rows = db.execute(
-                    """SELECT * FROM transactions WHERE owner_id=?
-                    AND description_key=? AND direction=? AND counterparty_key=? ORDER BY id""",
-                    (
-                        LOCAL_OWNER_ID,
-                        description_key(group.namen),
-                        group.direction,
-                        description_key(group.counterparty or ""),
-                    ),
-                ).fetchall()
-                specific = dict(edit.transfers)
-                if len(specific) != len(edit.transfers) or not set(specific) <= {
-                    r["id"] for r in rows
-                }:
-                    raise ValueError(
-                        "Individual transfer choices must identify distinct transactions in this group."
-                    )
-                if edit.category is not None:
-                    self.rules._ensure_group(
-                        db, group.namen, group.direction, group.counterparty or ""
-                    )
-                    before = db.execute(
-                        "SELECT * FROM review_rules WHERE group_id=?", (edit.id,)
+            return self.save_in(db, snapshot, edits, origin)
+
+    def save_in(
+        self,
+        db: sqlite3.Connection,
+        snapshot: TaxonomySnapshot,
+        edits: Sequence[ReviewEdit],
+        origin: Literal["person", "ai_accept"] = "person",
+    ) -> ReviewSaved:
+        """Apply validated edits inside a caller-owned write transaction."""
+        batch = uuid4().hex
+        if (
+            self.store._snapshot(db, LOCAL_OWNER_ID, snapshot.id).revision
+            != db.execute(
+                "SELECT current_revision FROM taxonomies WHERE owner_id=? AND id=?",
+                (LOCAL_OWNER_ID, snapshot.taxonomy_id),
+            ).fetchone()[0]
+        ):
+            raise TaxonomyConflict("Taxonomy changed; refresh before saving.")
+        query, params = self._group_query(db, snapshot)
+        groups = {row["id"]: self._group(row, snapshot.id) for row in db.execute(query, params)}
+        for edit in edits:
+            if edit.id not in groups or groups[edit.id].revision != edit.revision:
+                raise TransferConflict(
+                    "A group or its transactions changed; refresh before saving. Your edits were not saved."
+                )
+            if edit.category is not None and edit.category not in {
+                c.definition.name for c in snapshot.categories
+            }:
+                raise ValueError("Choose a category from the current taxonomy.")
+            if edit.category is None and edit.transfer is None and not edit.transfers:
+                raise ValueError("A review edit must change a category or transfer decision.")
+        db.execute(
+            "INSERT INTO ledger_review_batches(id,owner_id,taxonomy_id,version_id,origin) VALUES (?,?,?,?,?)",
+            (batch, LOCAL_OWNER_ID, snapshot.taxonomy_id, snapshot.id, origin),
+        )
+        for edit in edits:
+            group = groups[edit.id]
+            rows = db.execute(
+                """SELECT * FROM transactions WHERE owner_id=?
+                AND description_key=? AND direction=? AND counterparty_key=?
+                AND deleted_at IS NULL ORDER BY id""",
+                (
+                    LOCAL_OWNER_ID,
+                    description_key(group.namen),
+                    group.direction,
+                    description_key(group.counterparty or ""),
+                ),
+            ).fetchall()
+            specific = dict(edit.transfers)
+            if len(specific) != len(edit.transfers) or not set(specific) <= {r["id"] for r in rows}:
+                raise ValueError(
+                    "Individual transfer choices must identify distinct transactions in this group."
+                )
+            if edit.category is not None:
+                self.rules._ensure_group(db, group.namen, group.direction, group.counterparty or "")
+                before = db.execute(
+                    "SELECT * FROM review_rules WHERE group_id=?", (edit.id,)
+                ).fetchone()
+                before_category_id = None
+                if before is not None and before["category"] is not None:
+                    binding = db.execute(
+                        """SELECT category_id FROM legacy_decision_categories
+                        WHERE owner_id=? AND taxonomy_id=? AND source='exact_rule'
+                        AND source_id=? AND source_revision=? AND source_category=?""",
+                        (
+                            LOCAL_OWNER_ID,
+                            snapshot.taxonomy_id,
+                            edit.id,
+                            str(before["revision"]),
+                            before["category"],
+                        ),
                     ).fetchone()
-                    before_category_id = None
-                    if before is not None and before["category"] is not None:
-                        binding = db.execute(
-                            """SELECT category_id FROM legacy_decision_categories
-                            WHERE owner_id=? AND taxonomy_id=? AND source='exact_rule'
-                            AND source_id=? AND source_revision=? AND source_category=?""",
+                    before_category_id = (
+                        binding[0]
+                        if binding
+                        else next(
                             (
-                                LOCAL_OWNER_ID,
-                                snapshot.taxonomy_id,
-                                edit.id,
-                                str(before["revision"]),
-                                before["category"],
+                                c.id
+                                for c in snapshot.categories
+                                if c.definition.name == before["category"]
                             ),
-                        ).fetchone()
-                        before_category_id = (
-                            binding[0]
-                            if binding
-                            else next(
-                                (
-                                    c.id
-                                    for c in snapshot.categories
-                                    if c.definition.name == before["category"]
-                                ),
-                                None,
-                            )
+                            None,
                         )
-                    revision = (before["revision"] if before else 0) + 1
-                    db.execute(
-                        """INSERT INTO review_rules(group_id,category,reviewed,revision) VALUES (?,?,1,?)
-                        ON CONFLICT(group_id) DO UPDATE SET category=excluded.category,reviewed=1,revision=excluded.revision""",
-                        (edit.id, edit.category, revision),
                     )
+                revision = (before["revision"] if before else 0) + 1
+                db.execute(
+                    """INSERT INTO review_rules(group_id,category,reviewed,revision) VALUES (?,?,1,?)
+                    ON CONFLICT(group_id) DO UPDATE SET category=excluded.category,reviewed=1,revision=excluded.revision""",
+                    (edit.id, edit.category, revision),
+                )
+                db.execute(
+                    """INSERT INTO ledger_review_changes
+                    (id,batch_id,owner_id,taxonomy_id,kind,group_id,before_category,before_category_id,before_reviewed,after_rule_revision)
+                    VALUES (?,?,?,?,'rule',?,?,?,?,?)""",
+                    (
+                        uuid4().hex,
+                        batch,
+                        LOCAL_OWNER_ID,
+                        snapshot.taxonomy_id,
+                        edit.id,
+                        before["category"] if before else None,
+                        before_category_id,
+                        before["reviewed"] if before else 0,
+                        revision,
+                    ),
+                )
+                self._refresh(db, snapshot, [r["id"] for r in rows])
+            for row in rows:
+                value = specific.get(row["id"], edit.transfer)
+                transfer_change = None
+                if value is not None and bool(row["is_internal_transfer"]) != value:
+                    transfer_change = (
+                        TransferStore(self.store.ledger)
+                        ._write(db, LOCAL_OWNER_ID, row, value)
+                        .batch_id
+                    )
+                if edit.category is not None or transfer_change:
+                    tag = db.execute(
+                        "SELECT revision FROM transaction_tags WHERE owner_id=? AND taxonomy_id=? AND transaction_id=?",
+                        (LOCAL_OWNER_ID, snapshot.taxonomy_id, row["id"]),
+                    ).fetchone()
                     db.execute(
                         """INSERT INTO ledger_review_changes
-                        (id,batch_id,owner_id,taxonomy_id,kind,group_id,before_category,before_category_id,before_reviewed,after_rule_revision)
-                        VALUES (?,?,?,?,'rule',?,?,?,?,?)""",
+                        (id,batch_id,owner_id,taxonomy_id,kind,group_id,account_id,transaction_id,after_tag_revision,transfer_change_id)
+                        VALUES (?,?,?,?,'transaction',?,?,?,?,?)""",
                         (
                             uuid4().hex,
                             batch,
                             LOCAL_OWNER_ID,
                             snapshot.taxonomy_id,
                             edit.id,
-                            before["category"] if before else None,
-                            before_category_id,
-                            before["reviewed"] if before else 0,
-                            revision,
+                            row["account_id"],
+                            row["id"],
+                            tag["revision"] if tag and edit.category is not None else None,
+                            transfer_change,
                         ),
                     )
-                    self._refresh(db, snapshot, [r["id"] for r in rows])
-                for row in rows:
-                    value = specific.get(row["id"], edit.transfer)
-                    transfer_change = None
-                    if value is not None and bool(row["is_internal_transfer"]) != value:
-                        transfer_change = (
-                            TransferStore(self.store.ledger)
-                            ._write(db, LOCAL_OWNER_ID, row, value)
-                            .batch_id
-                        )
-                    if edit.category is not None or transfer_change:
-                        tag = db.execute(
-                            "SELECT revision FROM transaction_tags WHERE owner_id=? AND taxonomy_id=? AND transaction_id=?",
-                            (LOCAL_OWNER_ID, snapshot.taxonomy_id, row["id"]),
-                        ).fetchone()
-                        db.execute(
-                            """INSERT INTO ledger_review_changes
-                            (id,batch_id,owner_id,taxonomy_id,kind,group_id,account_id,transaction_id,after_tag_revision,transfer_change_id)
-                            VALUES (?,?,?,?,'transaction',?,?,?,?,?)""",
-                            (
-                                uuid4().hex,
-                                batch,
-                                LOCAL_OWNER_ID,
-                                snapshot.taxonomy_id,
-                                edit.id,
-                                row["account_id"],
-                                row["id"],
-                                tag["revision"] if tag and edit.category is not None else None,
-                                transfer_change,
-                            ),
-                        )
         return ReviewSaved(batch, len(edits))
 
     def undo(self, snapshot: TaxonomySnapshot, batch: str) -> ReviewSaved:
@@ -646,7 +663,8 @@ class LedgerReview:
                     refresh.extend(
                         r[0]
                         for r in db.execute(
-                            "SELECT id FROM transactions WHERE owner_id=? AND description_key=? AND direction=? AND counterparty_key=?",
+                            "SELECT id FROM transactions WHERE owner_id=? AND description_key=? AND direction=? "
+                            "AND counterparty_key=? AND deleted_at IS NULL",
                             (
                                 LOCAL_OWNER_ID,
                                 group["description_key"],

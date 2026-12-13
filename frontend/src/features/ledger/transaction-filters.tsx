@@ -2,7 +2,7 @@ import { useId, type ReactNode } from "react"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { SelectField } from "@/components/ui/select-field"
-import type { TransactionSort } from "@/lib/ledger-api"
+import type { TransactionSort, TransactionSource } from "@/lib/ledger-api"
 
 export const transactionSortOptions = [
   { value: "date_desc", label: "Date: newest first" },
@@ -21,7 +21,11 @@ export function TransactionFilters<S extends string>({
   onSearch,
   onSort,
   onDirection,
+  source,
+  onSource,
 }: {
+  source?: TransactionSource
+  onSource: (value: TransactionSource | undefined) => void
   search: string
   sort: S
   sortOptions: readonly { value: S; label: string }[]
@@ -35,9 +39,7 @@ export function TransactionFilters<S extends string>({
 }) {
   const id = useId()
   return (
-    <div
-      className={`grid min-w-0 gap-3 ${hideType ? "sm:grid-cols-2" : extra ? "sm:grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-3"}`}
-    >
+    <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]">
       <div className="min-w-0 space-y-2">
         <Label htmlFor={`${id}-search`}>Search transactions</Label>
         <Input
@@ -84,6 +86,24 @@ export function TransactionFilters<S extends string>({
           />
         </div>
       )}
+      <div className="min-w-0 space-y-2">
+        <Label htmlFor={`${id}-source`}>Source</Label>
+        <SelectField
+          id={`${id}-source`}
+          className="w-full"
+          value={source ?? ""}
+          options={[
+            { value: "", label: "All sources" },
+            { value: "imported", label: "Imported" },
+            { value: "manual", label: "Manual" },
+          ]}
+          onValueChange={(value) =>
+            onSource(
+              value === "imported" || value === "manual" ? value : undefined
+            )
+          }
+        />
+      </div>
       {extra}
     </div>
   )

@@ -27,7 +27,8 @@ class TransactionNames:
         with closing(self.ledger.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT display_name,name_revision FROM transactions WHERE owner_id=? AND id=?",
+                "SELECT display_name,name_revision FROM transactions WHERE owner_id=? AND id=? "
+                "AND deleted_at IS NULL",
                 (owner_id, transaction_id),
             ).fetchone()
             if row is None:

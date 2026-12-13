@@ -4,6 +4,7 @@ import {
   TransactionActions,
   type TransactionAction,
 } from "./transaction-details"
+import { SourceBadge } from "./source-badge"
 import { useCategoryColors } from "@/features/categories/category-colors"
 import { formatDate } from "@/lib/format-date"
 
@@ -51,6 +52,7 @@ export function TransactionRow({
       >
         <span className="block font-medium">
           {entry.display_name ?? entry.namen}
+          <SourceBadge entry={entry} />
         </span>
         {entry.display_name && (
           <span className="block text-xs text-muted-foreground">

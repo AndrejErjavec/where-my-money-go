@@ -5,6 +5,7 @@ from typing import Literal
 
 from app.tag_resolution import TagSource
 
+TransactionSource = Literal["imported", "manual"]
 TransactionSort = Literal["date_desc", "date_asc", "amount_desc", "amount_asc"]
 ReviewSort = Literal["group_size", "date_desc", "date_asc", "amount_desc", "amount_asc"]
 
@@ -74,6 +75,7 @@ class TransactionView:
     transfer_revision: int
     display_name: str | None = None
     name_revision: int = 0
+    source: TransactionSource = "imported"
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,10 @@ class DashboardView:
 
 class TransferConflict(ValueError):
     """A transfer decision changed since the client read it."""
+
+
+class ManualTransactionConflict(ValueError):
+    """A manual entry cannot be saved or deleted against the current ledger."""
 
 
 class TransactionNameConflict(ValueError):

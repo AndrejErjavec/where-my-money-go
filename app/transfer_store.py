@@ -52,7 +52,7 @@ class TransferStore:
         with closing(self.ledger.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT * FROM transactions WHERE owner_id=? AND id=?",
+                "SELECT * FROM transactions WHERE owner_id=? AND id=? AND deleted_at IS NULL",
                 (owner_id, transaction_id),
             ).fetchone()
             if row is None:
@@ -73,7 +73,7 @@ class TransferStore:
             if change is None:
                 raise LedgerNotFound("Transfer change not found.")
             row = db.execute(
-                "SELECT * FROM transactions WHERE owner_id=? AND id=?",
+                "SELECT * FROM transactions WHERE owner_id=? AND id=? AND deleted_at IS NULL",
                 (owner_id, change["transaction_id"]),
             ).fetchone()
             if row is None:

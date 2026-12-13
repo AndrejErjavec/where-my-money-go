@@ -121,6 +121,8 @@ export function LedgerHistoryPanel({
           onSearch={(search) => filter({ search: search || undefined })}
           onSort={(sort) => filter({ sort })}
           onDirection={(direction) => filter({ direction })}
+          source={filters.source}
+          onSource={(source) => filter({ source })}
           extra={
             <div className="min-w-0 space-y-2">
               <Label htmlFor={`${id}-categories`}>Categories</Label>

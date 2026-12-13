@@ -11,6 +11,10 @@ PARSER_VERSION = 2
 NORMALIZATION_VERSION = 1
 FINGERPRINT_VERSION = 2
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+# Normalized counterparty keys (see description_key) the bank shows while a card payment is still
+# pending, e.g. over a weekend. Once executed, the bank replaces it with the real name, so an
+# imported row with a different counterparty may be the same transaction.
+PLACEHOLDER_COUNTERPARTY_KEYS = ("pos terminal",)
 
 
 @dataclass(frozen=True)

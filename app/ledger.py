@@ -10,6 +10,7 @@ from app.import_rules import (
     FINGERPRINT_VERSION,
     NORMALIZATION_VERSION,
     PARSER_VERSION,
+    PLACEHOLDER_COUNTERPARTY_KEYS,
     ImportResult,
     PreparedTransaction,
     plan_import,
@@ -117,12 +118,15 @@ class LedgerStore:
                 )
             candidates: dict[str, tuple[str, ...]] = {}
             review_fingerprints: set[str] = set()
+            placeholder_ids: set[str] = set()
+            placeholder_marks = ",".join("?" * len(PLACEHOLDER_COUNTERPARTY_KEYS))
             for row in rows:
                 if row.fingerprint in candidates:
                     continue
                 transaction = row.transaction
                 matches = db.execute(
-                    """SELECT id,transaction_date FROM transactions WHERE owner_id=? AND account_id=? AND (
+                    """SELECT id,transaction_date FROM transactions WHERE owner_id=? AND account_id=?
+                        AND source='imported' AND (
                         (fingerprint_version=? AND fingerprint=?) OR
                         (transaction_date IS NULL AND direction=? AND amount_minor=? AND currency=?
                          AND description_key=? AND counterparty_key=? AND normalization_version=?))
@@ -140,7 +144,33 @@ class LedgerStore:
                         NORMALIZATION_VERSION,
                     ),
                 ).fetchall()
-                candidates[row.fingerprint] = tuple(match["id"] for match in matches)
+                found = [match["id"] for match in matches]
+                if row.counterparty_key and row.counterparty_key not in (
+                    PLACEHOLDER_COUNTERPARTY_KEYS
+                ):
+                    # A pending payment imported earlier carries a placeholder counterparty;
+                    # the executed one is the same transaction. Exact matches are used first.
+                    pending = db.execute(
+                        f"""SELECT id FROM transactions WHERE owner_id=? AND account_id=?
+                            AND source='imported' AND transaction_date=? AND direction=?
+                            AND amount_minor=? AND currency=? AND description_key=?
+                            AND normalization_version=?
+                            AND counterparty_key IN ({placeholder_marks}) ORDER BY id""",
+                        (
+                            owner_id,
+                            account_id,
+                            transaction.transaction_date.isoformat(),
+                            transaction.direction,
+                            transaction.amount_minor,
+                            transaction.currency,
+                            row.description_key,
+                            NORMALIZATION_VERSION,
+                            *PLACEHOLDER_COUNTERPARTY_KEYS,
+                        ),
+                    ).fetchall()
+                    placeholder_ids.update(match["id"] for match in pending)
+                    found.extend(match["id"] for match in pending)
+                candidates[row.fingerprint] = tuple(found)
                 if any(match["transaction_date"] is None for match in matches):
                     review_fingerprints.add(row.fingerprint)
             conflicts, targets = plan_import(
@@ -200,6 +230,25 @@ class LedgerStore:
                         ),
                     )
                     inserted_count += 1
+                elif transaction_id in placeholder_ids:
+                    # The executed payment replaces the pending placeholder; the fingerprint
+                    # follows so later overlapping exports match this row exactly.
+                    db.execute(
+                        f"""UPDATE transactions SET counterparty=?,counterparty_key=?,
+                            fingerprint=?,fingerprint_version=?
+                            WHERE owner_id=? AND account_id=? AND id=?
+                            AND counterparty_key IN ({placeholder_marks})""",
+                        (
+                            transaction.counterparty,
+                            row.counterparty_key,
+                            row.fingerprint,
+                            FINGERPRINT_VERSION,
+                            owner_id,
+                            account_id,
+                            transaction_id,
+                            *PLACEHOLDER_COUNTERPARTY_KEYS,
+                        ),
+                    )
                 db.execute(
                     """INSERT INTO import_rows
                     (import_id,row_number,owner_id,account_id,transaction_id,status,

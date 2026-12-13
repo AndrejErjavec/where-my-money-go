@@ -100,6 +100,8 @@ class LedgerTests(unittest.TestCase):
             self.assertEqual(row.pop("transfer_revision"), 0)
             self.assertIsNone(row.pop("display_name"))
             self.assertEqual(row.pop("name_revision"), 0)
+            self.assertEqual(row.pop("source"), "imported")
+            self.assertIsNone(row.pop("deleted_at"))
             self.assertEqual(row, original)
             self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM import_rows")], links)
             self.assertIsNone(db.execute("SELECT account_number FROM accounts").fetchone()[0])
@@ -137,7 +139,7 @@ class LedgerTests(unittest.TestCase):
                 db.execute(
                     "SELECT count(*) FROM schema_migrations WHERE component='ledger'"
                 ).fetchone()[0],
-                4,
+                5,
             )
             self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")

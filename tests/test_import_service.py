@@ -66,6 +66,63 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(upload("9.4.2026", "13.4.2026").reused_count, 1)
         self.assertEqual(upload("10.4.2026", "12.4.2026").inserted_count, 1)
 
+    def test_executed_payment_replaces_pending_pos_terminal_counterparty(self):
+        pending = "TEST-ACCOUNT;5.12.2026;;9,90;EASY-BEER;EUR;POS terminal\n"
+        executed = "TEST-ACCOUNT;5.12.2026;;9,90;EASY-BEER;EUR;Easy-Beer\n"
+        self.ingest(pending)
+        original_id = self.transaction_id("EASY-BEER")
+        result = self.ingest(executed + CAFE)
+        self.assertEqual((result.inserted_count, result.reused_count), (1, 1))
+        self.assertEqual(self.transaction_id("EASY-BEER"), original_id)
+        with closing(self.store.connect()) as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT counterparty FROM transactions WHERE id=?", (original_id,)
+                ).fetchone()[0],
+                "Easy-Beer",
+            )
+        # An overlapping export that now lists the executed payment matches exactly.
+        again = self.ingest(executed + CAFE.replace("2,50", "3,50"))
+        self.assertEqual((again.inserted_count, again.reused_count), (1, 1))
+        self.assertEqual(self.counts()[0], 3)
+
+    def test_pending_rewrite_ignores_booking_date(self):
+        header = "RAČUN;DATUM VALUTE;DATUM KNJIŽENJA;DOBRO;BREME;NAMEN;VALUTA;UDELEŽENEC - NAZIV\n"
+
+        def upload(booking, counterparty):
+            raw = f"{header}TEST-ACCOUNT;5.12.2026;{booking};;9,90;EASY-BEER;EUR;{counterparty}\n"
+            return import_csv(self.store, raw.encode(), owner_id="local", account_id="default")
+
+        upload("5.12.2026", "POS terminal")
+        self.assertEqual(upload("8.12.2026", "Easy-Beer").reused_count, 1)
+        with closing(self.store.connect()) as db:
+            self.assertEqual(
+                tuple(
+                    db.execute("SELECT booking_date,transaction_date FROM transactions").fetchone()
+                ),
+                ("2026-12-05", "2026-12-05"),
+            )
+
+    def test_pending_placeholder_is_not_linked_across_other_differences(self):
+        self.ingest("TEST-ACCOUNT;5.12.2026;;9,90;EASY-BEER;EUR;POS terminal\n")
+        for row in (
+            "TEST-ACCOUNT;6.12.2026;;9,90;EASY-BEER;EUR;Easy-Beer\n",
+            "TEST-ACCOUNT;5.12.2026;;9,91;EASY-BEER;EUR;Easy-Beer\n",
+            "TEST-ACCOUNT;5.12.2026;;9,90;OTHER;EUR;Easy-Beer\n",
+            "TEST-ACCOUNT;5.12.2026;9,90;;EASY-BEER;EUR;Easy-Beer\n",
+        ):
+            self.assertEqual(self.ingest(row).inserted_count, 1)
+        self.assertEqual(self.counts()[0], 5)
+
+    def test_one_pending_payment_is_linked_once_and_non_placeholders_never_rewritten(self):
+        self.ingest("TEST-ACCOUNT;5.12.2026;;9,90;EASY-BEER;EUR;POS terminal\n")
+        two = "TEST-ACCOUNT;5.12.2026;;9,90;EASY-BEER;EUR;Easy-Beer\n" * 2
+        result = self.ingest(two)
+        self.assertEqual((result.inserted_count, result.reused_count), (1, 1))
+        # A different real counterparty on an executed transaction is a new transaction.
+        other = self.ingest("TEST-ACCOUNT;5.12.2026;;9,90;EASY-BEER;EUR;Someone Else\n")
+        self.assertEqual(other.inserted_count, 1)
+
     def test_import_persists_complete_rows_and_exact_values(self):
         result = self.ingest(SHOP + CAFE)
         self.assertEqual(

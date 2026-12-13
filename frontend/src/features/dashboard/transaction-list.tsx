@@ -28,7 +28,10 @@ export function TransactionList({
   onAction: (action: TransactionAction) => void
 }) {
   const [filters, setFilters] = useState<
-    Pick<DashboardOptions, "search" | "sort" | "offset" | "direction"> & {
+    Pick<
+      DashboardOptions,
+      "search" | "sort" | "offset" | "direction" | "source"
+    > & {
       scope: DashboardScope
     }
   >({ scope, sort: "date_desc", offset: 0 })
@@ -40,10 +43,18 @@ export function TransactionList({
       direction: scope.direction ?? filters.direction,
       search: filters.search,
       sort: filters.sort,
+      source: filters.source,
       offset,
       limit: 25,
     }),
-    [scope, filters.direction, filters.search, filters.sort, offset]
+    [
+      scope,
+      filters.direction,
+      filters.search,
+      filters.sort,
+      filters.source,
+      offset,
+    ]
   )
   const { data, loading, error, invalidDates } = useDashboardQuery(
     options,
@@ -53,7 +64,9 @@ export function TransactionList({
   )
   const page = data?.transactions
   function filter(
-    update: Partial<Pick<DashboardOptions, "search" | "sort" | "direction">>
+    update: Partial<
+      Pick<DashboardOptions, "search" | "sort" | "direction" | "source">
+    >
   ) {
     setFilters((previous) => ({ ...previous, ...update, offset: 0, scope }))
   }
@@ -87,6 +100,8 @@ export function TransactionList({
           onSearch={(search) => filter({ search: search || undefined })}
           onSort={(sort) => filter({ sort })}
           onDirection={(direction) => filter({ direction })}
+          source={filters.source}
+          onSource={(source) => filter({ source })}
         />
         <div className="min-h-5 text-sm" aria-live="polite">
           {loading && <p role="status">Updating transactions…</p>}

@@ -15,6 +15,7 @@ from app.main import app
 from app.migrations.runner import MIGRATIONS
 from app.tag_store import TagStore
 from app.transfer_store import TransferStore
+from tests.old_schema import writable_by_current_code
 from tests.test_ledger_api import CAFE, HEADER, INCOME, SHOP, Provider
 
 
@@ -152,7 +153,8 @@ class TransferTests(unittest.TestCase):
         with patch.dict(MIGRATIONS, ledger=MIGRATIONS["ledger"][:2], tags=MIGRATIONS["tags"][:2]):
             old = TagStore(old_path)
             old_service = LedgerService(old, self.provider)
-            old_service.upload(self.raw, classify=False)
+            with writable_by_current_code(old.ledger):
+                old_service.upload(self.raw, classify=False)
         with closing(old.ledger.connect()) as db:
             tables = ("transactions", "import_rows", "imports", "transaction_tags", "categories")
             originals = {
@@ -169,6 +171,8 @@ class TransferTests(unittest.TestCase):
                         self.assertEqual(row.pop("transfer_revision"), 0)
                         self.assertIsNone(row.pop("display_name"))
                         self.assertEqual(row.pop("name_revision"), 0)
+                        self.assertEqual(row.pop("source"), "imported")
+                        self.assertIsNone(row.pop("deleted_at"))
                 self.assertEqual(rows, originals[table])
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
             for assignment in ("is_internal_transfer=2", "transfer_revision=-1"):

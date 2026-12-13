@@ -15,6 +15,7 @@ from app.main import app
 from app.migrations.runner import MIGRATIONS
 from app.tag_store import TagStore
 from app.transaction_names import TransactionNames
+from tests.old_schema import writable_by_current_code
 from tests.test_ledger_api import CAFE, HEADER, SHOP, Provider
 
 
@@ -136,9 +137,10 @@ class TransactionNameTests(unittest.TestCase):
         with patch.dict(MIGRATIONS, ledger=MIGRATIONS["ledger"][:3]):
             old = TagStore(old_path)
             service = LedgerService(old, self.provider)
-            imported = service.upload((HEADER + SHOP).encode(), classify=False).imported
-            tx = service.queries.import_transaction_ids("local", imported.import_id, 0)[0]
-            service.set_transfer(tx, True, 0)
+            with writable_by_current_code(old.ledger):
+                imported = service.upload((HEADER + SHOP).encode(), classify=False).imported
+                tx = service.queries.import_transaction_ids("local", imported.import_id, 0)[0]
+                service.set_transfer(tx, True, 0)
         backup = self.path.parent / "restored.sqlite3"
         with closing(old.ledger.connect()) as db, closing(sqlite3.connect(backup)) as restored:
             tables = [
@@ -158,6 +160,8 @@ class TransactionNameTests(unittest.TestCase):
                         for row in rows:
                             self.assertIsNone(row.pop("display_name"))
                             self.assertEqual(row.pop("name_revision"), 0)
+                            self.assertEqual(row.pop("source"), "imported")
+                            self.assertIsNone(row.pop("deleted_at"))
                     self.assertEqual(rows, original)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                 for assignment in ("display_name=''", "name_revision=-1", "name_revision=1.5"):

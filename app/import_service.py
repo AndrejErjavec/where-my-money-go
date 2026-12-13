@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from datetime import date
 from typing import TYPE_CHECKING
 
 from app.cache import description_key
@@ -14,6 +15,27 @@ if TYPE_CHECKING:
     from app.ledger import LedgerStore
 
 
+def transaction_fingerprint(
+    transaction_date: date,
+    direction: str,
+    amount_minor: int,
+    currency: str,
+    namen_key: str,
+    counterparty_key: str,
+) -> str:
+    identity = (
+        transaction_date.isoformat(),
+        direction,
+        amount_minor,
+        currency,
+        namen_key,
+        counterparty_key,
+    )
+    return hashlib.sha256(
+        json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 def prepare_transactions(transactions: Sequence[ParsedTransaction]) -> list[PreparedTransaction]:
     """Build conservative versioned identities without treating them as unique IDs."""
     occurrences: Counter[str] = Counter()
@@ -21,17 +43,14 @@ def prepare_transactions(transactions: Sequence[ParsedTransaction]) -> list[Prep
     for transaction in transactions:
         namen_key = description_key(transaction.namen)
         counterparty_key = description_key(transaction.counterparty or "")
-        identity = (
-            transaction.transaction_date.isoformat(),
+        fingerprint = transaction_fingerprint(
+            transaction.transaction_date,
             transaction.direction,
             transaction.amount_minor,
             transaction.currency,
             namen_key,
             counterparty_key,
         )
-        fingerprint = hashlib.sha256(
-            json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()
         occurrences[fingerprint] += 1
         prepared.append(
             PreparedTransaction(

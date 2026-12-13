@@ -27,6 +27,7 @@ import { formatDate } from "@/lib/format-date"
 import {
   ledgerReviewGroups,
   ledgerReviewMembers,
+  type TransactionSource,
   saveLedgerReview,
   undoLedgerReview,
   type LedgerHistory,
@@ -74,6 +75,7 @@ export function ReviewPanel({
     account_id: "",
     date_from: "",
     date_to: "",
+    source: "",
   })
   const [result, setResult] = useState<{
     key: string
@@ -351,6 +353,12 @@ export function ReviewPanel({
             filter({})
           }}
           onDirection={(direction) => filter({ direction: direction ?? "" })}
+          source={
+            filters.source === "imported" || filters.source === "manual"
+              ? filters.source
+              : undefined
+          }
+          onSource={(source) => filter({ source: source ?? "" })}
         />
         <div>
           <Button
@@ -777,6 +785,7 @@ function GroupTransactions({
     search: string
     sort: TransactionSort
     offset: number
+    source?: TransactionSource
   }>({ search: "", sort: "date_desc", offset: 0 })
   const { offset } = filters
   const [retry, setRetry] = useState(0)
@@ -840,6 +849,10 @@ function GroupTransactions({
             sort={filters.sort}
             sortOptions={transactionSortOptions}
             hideType
+            source={filters.source}
+            onSource={(source) =>
+              setFilters((previous) => ({ ...previous, source, offset: 0 }))
+            }
             onSearch={(search) =>
               setFilters((previous) => ({ ...previous, search, offset: 0 }))
             }

@@ -111,8 +111,10 @@ class TaxonomyEditor:
         return {
             row["category_id"]: row["n"]
             for row in db.execute(
-                """SELECT category_id,COUNT(*) AS n FROM transaction_tags
-                WHERE owner_id=? AND taxonomy_id=? AND version_id=? GROUP BY category_id""",
+                """SELECT g.category_id,COUNT(*) AS n FROM transaction_tags g
+                JOIN transactions t ON t.owner_id=g.owner_id AND t.id=g.transaction_id
+                WHERE g.owner_id=? AND g.taxonomy_id=? AND g.version_id=? AND t.deleted_at IS NULL
+                GROUP BY g.category_id""",
                 (owner_id, snapshot.taxonomy_id, snapshot.id),
             )
         }
@@ -408,7 +410,8 @@ class TaxonomyEditor:
         ids = [
             r[0]
             for r in db.execute(
-                "SELECT id FROM transactions WHERE owner_id=? ORDER BY id", (owner_id,)
+                "SELECT id FROM transactions WHERE owner_id=? AND deleted_at IS NULL ORDER BY id",
+                (owner_id,),
             )
         ]
         for start in range(0, len(ids), 1000):
@@ -443,7 +446,7 @@ class TaxonomyEditor:
                 JOIN transactions t ON t.owner_id=g.owner_id AND t.id=g.transaction_id
                 LEFT JOIN ai_suggestions s ON s.owner_id=g.owner_id AND s.id=g.source_id
                 WHERE g.owner_id=? AND g.taxonomy_id=? AND g.version_id=?
-                AND (g.source='unknown'{carried}) ORDER BY t.description_key,t.id""",
+                AND t.deleted_at IS NULL AND (g.source='unknown'{carried}) ORDER BY t.description_key,t.id""",
                 (owner_id, taxonomy_id, snapshot.id),
             ).fetchall()
         descriptions = {r["description_key"] for r in rows}

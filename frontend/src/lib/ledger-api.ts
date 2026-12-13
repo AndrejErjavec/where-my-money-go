@@ -142,6 +142,10 @@ export function parseHistory(value: unknown) {
           field(row, "display_name") === undefined
             ? null
             : nullableText(field(row, "display_name")),
+        source:
+          field(row, "source") === undefined
+            ? ("imported" as const)
+            : choice(field(row, "source"), ["imported", "manual"]),
         name_revision:
           field(row, "name_revision") === undefined
             ? 0
@@ -200,6 +204,7 @@ export type LedgerDashboard = ReturnType<typeof parseDashboard>
 export type TransactionSort =
   "date_desc" | "date_asc" | "amount_desc" | "amount_asc"
 export type ReviewSort = TransactionSort | "group_size"
+export type TransactionSource = "imported" | "manual"
 export interface DashboardOptions {
   direction?: "income" | "expense"
   date_from?: string
@@ -207,6 +212,7 @@ export interface DashboardOptions {
   search?: string
   category_id?: string
   untagged?: boolean
+  source?: TransactionSource
   sort?: TransactionSort
   limit?: number
   offset?: number
@@ -279,6 +285,7 @@ export interface HistoryOptions {
   // Matches any selected category; combined with `untagged` by OR.
   category_id?: string[]
   untagged?: boolean
+  source?: TransactionSource
   search?: string
   sort?: TransactionSort
   limit?: number
@@ -373,6 +380,50 @@ export async function ledgerCandidates(
     entries.push(...page.entries)
   }
   return entries
+}
+
+export interface ManualContext {
+  namen: string
+  direction: "income" | "expense"
+  counterparty: string | null
+}
+export interface ManualTransaction extends ManualContext {
+  // Client-generated, so repeating a request cannot add a second copy.
+  id: string
+  account_id: string
+  date: string
+  amount: string
+  category_id: string | null
+  is_internal_transfer: boolean
+  context_revision: string | null
+}
+const jsonPost = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+})
+export function previewLedgerTransaction(context: ManualContext) {
+  return request(
+    "/transactions/preview",
+    (value) => ({
+      count: count(field(value, "count")),
+      category: nullableText(field(value, "category")),
+      revision: nullableText(field(value, "revision")),
+    }),
+    jsonPost(context)
+  )
+}
+export function addLedgerTransaction(entry: ManualTransaction) {
+  return request(
+    "/transactions",
+    (value) => ({ id: text(field(value, "id")) }),
+    jsonPost(entry)
+  )
+}
+export function deleteLedgerTransaction(id: string) {
+  return request(`/transactions/${encodeURIComponent(id)}`, () => undefined, {
+    method: "DELETE",
+  })
 }
 
 export function renameLedgerTransaction(
@@ -490,6 +541,7 @@ export function ledgerReviewGroups(
     date_to?: string
     offset?: number
     sort?: ReviewSort
+    source?: string
   } = {}
 ) {
   const query = new URLSearchParams()
@@ -524,11 +576,16 @@ export function classifyLedgerReview(
 export function ledgerReviewMembers(
   id: string,
   offset = 0,
-  options: { search?: string; sort?: TransactionSort } = {}
+  options: {
+    search?: string
+    sort?: TransactionSort
+    source?: TransactionSource
+  } = {}
 ) {
   const query = new URLSearchParams({ limit: "25", offset: String(offset) })
   if (options.search) query.set("search", options.search)
   if (options.sort) query.set("sort", options.sort)
+  if (options.source) query.set("source", options.source)
   return request(
     `/review/groups/${encodeURIComponent(id)}/transactions?${query}`,
     parseHistory

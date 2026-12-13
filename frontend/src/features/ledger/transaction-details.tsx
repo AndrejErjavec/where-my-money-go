@@ -4,10 +4,11 @@ import { useRef } from "react"
 import { Menu } from "@base-ui/react/menu"
 import { DotsThreeIcon } from "@phosphor-icons/react"
 import { formatDate } from "@/lib/format-date"
+import { SourceBadge } from "./source-badge"
 
 export interface TransactionAction {
   entry: LedgerTransaction
-  kind: "rename" | "category"
+  kind: "rename" | "category" | "delete"
   trigger: HTMLButtonElement | null
 }
 
@@ -23,6 +24,7 @@ export function TransactionDetails({
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="min-w-0 font-medium">
           {entry.display_name ?? entry.namen}
+          <SourceBadge entry={entry} />
         </span>
         {onAction && <TransactionActions entry={entry} onAction={onAction} />}
       </span>
@@ -94,6 +96,20 @@ export function TransactionActions({
             >
               Reassign category
             </Menu.Item>
+            {entry.source === "manual" && (
+              <Menu.Item
+                className="cursor-default rounded-md px-3 py-2 text-destructive outline-none data-highlighted:bg-muted"
+                onClick={() =>
+                  onAction({
+                    entry,
+                    kind: "delete",
+                    trigger: trigger.current,
+                  })
+                }
+              >
+                Delete
+              </Menu.Item>
+            )}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>

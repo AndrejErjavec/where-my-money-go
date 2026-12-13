@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 
 from app.categorizer import PROMPT_VERSION, CategorizationError, TokenUsage
 from app.classification_service import (
@@ -26,6 +27,8 @@ from app.ledger_models import (
     TransactionNameChange,
     TransactionPage,
     TransactionSort,
+    TransactionSource,
+    TransactionView,
     TransferChange,
 )
 from app.ledger_queries import LedgerQueries
@@ -37,6 +40,7 @@ from app.ledger_review import (
     ReviewPage,
     ReviewSaved,
 )
+from app.manual_transactions import ContextPreview, ManualEntry, ManualTransactions
 from app.tag_store import TagStore
 from app.taxonomy import ClassifierVersion, TaxonomyConflict, TaxonomySnapshot
 from app.taxonomy_editor import (
@@ -83,6 +87,24 @@ class LedgerService:
         return TransactionNames(self.store.ledger).rename(
             LOCAL_OWNER_ID, transaction_id, name, expected_revision
         )
+
+    def manual_preview(
+        self, namen: str, direction: Literal["income", "expense"], counterparty: str | None
+    ) -> ContextPreview:
+        return ManualTransactions(self.review()).preview(
+            self.taxonomy(None), namen, direction, counterparty
+        )
+
+    def add_transaction(self, entry: ManualEntry) -> tuple[bool, TransactionView]:
+        manual = ManualTransactions(self.review())
+        created = manual.create(self.taxonomy(None), entry)
+        page = self.history(transaction_ids=[entry.id], limit=1)
+        if not page.entries:
+            raise LedgerNotFound("Transaction not found.")
+        return created, page.entries[0]
+
+    def delete_transaction(self, transaction_id: str) -> None:
+        ManualTransactions(self.review()).delete(transaction_id)
 
     def taxonomy(self, taxonomy_id: str | None) -> TaxonomySnapshot:
         if taxonomy_id is None:
@@ -227,6 +249,7 @@ class LedgerService:
         untagged: bool = False,
         search: str = "",
         sort: TransactionSort = "date_desc",
+        source: TransactionSource | None = None,
     ) -> TransactionPage:
         return self.queries.transactions(
             LOCAL_OWNER_ID,
@@ -244,6 +267,7 @@ class LedgerService:
             untagged=untagged,
             search=search,
             sort=sort,
+            source=source,
         )
 
     def dashboard(
@@ -259,6 +283,7 @@ class LedgerService:
         sort: TransactionSort = "date_desc",
         limit: int = 25,
         offset: int = 0,
+        source: TransactionSource | None = None,
     ) -> DashboardView:
         return self.queries.dashboard(
             LOCAL_OWNER_ID,
@@ -273,6 +298,7 @@ class LedgerService:
             sort=sort,
             limit=limit,
             offset=offset,
+            source=source,
         )
 
     def set_transfer(
@@ -356,6 +382,7 @@ class LedgerService:
         limit: int = 50,
         offset: int = 0,
         sort: ReviewSort = "group_size",
+        source: TransactionSource | None = None,
     ) -> ReviewPage:
         return self.review().page(
             self.taxonomy(None),
@@ -372,6 +399,7 @@ class LedgerService:
             limit=limit,
             offset=offset,
             sort=sort,
+            source=source,
         )
 
     def review_members(
@@ -382,9 +410,10 @@ class LedgerService:
         *,
         search: str = "",
         sort: TransactionSort = "date_desc",
+        source: TransactionSource | None = None,
     ) -> TransactionPage:
         return self.review().members(
-            self.taxonomy(None), identity, limit, offset, search=search, sort=sort
+            self.taxonomy(None), identity, limit, offset, search=search, sort=sort, source=source
         )
 
     def category_context(self, transaction_id: str) -> ReviewCategoryContext:

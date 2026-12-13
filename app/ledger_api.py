@@ -19,11 +19,14 @@ from app.ledger_models import (
     AccountView,
     DashboardView,
     LedgerNotFound,
+    ManualTransactionConflict,
     ReviewSort,
     TransactionNameChange,
     TransactionNameConflict,
     TransactionPage,
     TransactionSort,
+    TransactionSource,
+    TransactionView,
     TransferChange,
     TransferConflict,
 )
@@ -35,6 +38,7 @@ from app.ledger_review import (
     ReviewSaved,
 )
 from app.ledger_service import LedgerService, RetryOutcome, UploadOutcome
+from app.manual_transactions import ContextPreview, ManualEntry
 from app.migrations.runner import MigrationError
 from app.tag_resolution import TagRevisionConflict
 from app.tag_store import TagStore
@@ -160,6 +164,7 @@ def translate_errors() -> Iterator[None]:
         TagRevisionConflict,
         TransferConflict,
         TransactionNameConflict,
+        ManualTransactionConflict,
     ) as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
@@ -271,6 +276,7 @@ def transactions(
     transaction_id: Annotated[list[str] | None, Query(max_length=100)] = None,
     category_id: Annotated[list[str] | None, Query(max_length=100)] = None,
     untagged: bool = False,
+    source: TransactionSource | None = None,
 ) -> TransactionPage:
     with translate_errors():
         return service.history(
@@ -287,7 +293,62 @@ def transactions(
             untagged=untagged,
             search=search,
             sort=sort,
+            source=source,
         )
+
+
+class ManualPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    namen: Annotated[str, Field(min_length=1, max_length=500)]
+    direction: Literal["income", "expense"]
+    counterparty: Annotated[str, Field(max_length=200)] | None = None
+
+
+class ManualTransactionRequest(ManualPreviewRequest):
+    id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+    account_id: Annotated[str, Field(min_length=1, max_length=128)]
+    date: date
+    amount: Annotated[str, Field(strict=True, max_length=16)]
+    category_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    is_internal_transfer: Annotated[bool, Field(strict=True)] = False
+    context_revision: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+
+
+# POST keeps descriptions out of request URLs and access logs.
+@router.post("/transactions/preview")
+def preview_transaction(body: ManualPreviewRequest, service: Service) -> ContextPreview:
+    with translate_errors():
+        return service.manual_preview(body.namen, body.direction, body.counterparty)
+
+
+@router.post("/transactions", status_code=201, responses={200: {"model": TransactionView}})
+def add_transaction(
+    body: ManualTransactionRequest, service: Service, response: Response
+) -> TransactionView:
+    with translate_errors():
+        created, view = service.add_transaction(
+            ManualEntry(
+                body.id,
+                body.account_id,
+                body.date,
+                body.direction,
+                body.amount,
+                body.namen,
+                body.counterparty,
+                body.category_id,
+                body.is_internal_transfer,
+                body.context_revision,
+            )
+        )
+    if not created:
+        response.status_code = 200
+    return view
+
+
+@router.delete("/transactions/{transaction_id}", status_code=204)
+def delete_transaction(transaction_id: str, service: Service) -> None:
+    with translate_errors():
+        service.delete_transaction(transaction_id)
 
 
 @router.get("/dashboard")
@@ -303,6 +364,7 @@ def dashboard(
     category_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
     untagged: bool = False,
     sort: TransactionSort = "date_desc",
+    source: TransactionSource | None = None,
 ) -> DashboardView:
     with translate_errors():
         return service.dashboard(
@@ -316,6 +378,7 @@ def dashboard(
             sort=sort,
             limit=limit,
             offset=offset,
+            source=source,
         )
 
 
@@ -426,6 +489,7 @@ def ledger_review_groups(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
     sort: ReviewSort = "group_size",
+    source: TransactionSource | None = None,
 ) -> ReviewPage:
     with translate_errors():
         return service.review_groups(
@@ -442,6 +506,7 @@ def ledger_review_groups(
             limit=limit,
             offset=offset,
             sort=sort,
+            source=source,
         )
 
 
@@ -453,9 +518,12 @@ def ledger_review_members(
     offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
     search: Annotated[str, Query(max_length=200)] = "",
     sort: TransactionSort = "date_desc",
+    source: TransactionSource | None = None,
 ) -> TransactionPage:
     with translate_errors():
-        return service.review_members(group_id, limit, offset, search=search, sort=sort)
+        return service.review_members(
+            group_id, limit, offset, search=search, sort=sort, source=source
+        )
 
 
 @router.post("/review/changes")

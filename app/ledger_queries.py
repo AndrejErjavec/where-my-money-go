@@ -14,6 +14,7 @@ from app.ledger_models import (
     LedgerNotFound,
     TransactionPage,
     TransactionSort,
+    TransactionSource,
     TransactionTagView,
     TransactionView,
 )
@@ -226,6 +227,7 @@ class LedgerQueries:
         untagged: bool = False,
         search: str = "",
         sort: TransactionSort = "date_desc",
+        source: TransactionSource | None = None,
     ) -> TransactionPage:
         if not 1 <= limit <= 100 or not 0 <= offset <= 1_000_000:
             raise ValueError("Invalid pagination bounds.")
@@ -256,6 +258,7 @@ class LedgerQueries:
                 ("t.transaction_date >=", date_from.isoformat() if date_from else None),
                 ("t.transaction_date <=", date_to.isoformat() if date_to else None),
                 ("t.direction", direction),
+                ("t.source", source),
             ):
                 if value is not None:
                     where.append(f"{column}{'' if column.endswith(('>=', '<=')) else '='}?")
@@ -295,9 +298,9 @@ class LedgerQueries:
     ) -> tuple[str, tuple[str | int, ...]]:
         joins, valid = self._tag_query(db)
         return (
-            f"""SELECT t.*,a.account_number,g.category_id,g.source,g.reviewed,g.revision,g.source_revision,
+            f"""SELECT t.*,a.account_number,g.category_id,g.source AS tag_source,g.reviewed,g.revision,g.source_revision,
             g.transaction_id AS tagged_id,c.name AS category_name,{valid} AS valid
-            FROM transactions t {joins} WHERE {condition}""",
+            FROM transactions t {joins} WHERE t.deleted_at IS NULL AND {condition}""",
             (*self._tag_parameters(snapshot, classifier), snapshot.taxonomy_id, *params),
         )
 
@@ -347,7 +350,7 @@ class LedgerQueries:
                 TransactionTagView(
                     row["category_id"],
                     row["category_name"],
-                    row["source"],
+                    row["tag_source"],
                     bool(row["reviewed"]),
                     row["revision"],
                 )
@@ -372,6 +375,7 @@ class LedgerQueries:
                     row["transfer_revision"],
                     row["display_name"],
                     row["name_revision"],
+                    row["source"],
                 )
             )
         return TransactionPage(tuple(entries), total, limit, offset)
@@ -391,6 +395,7 @@ class LedgerQueries:
         sort: TransactionSort = "date_desc",
         limit: int = 25,
         offset: int = 0,
+        source: TransactionSource | None = None,
     ) -> DashboardView:
         if not 1 <= limit <= 100 or not 0 <= offset <= 1_000_000:
             raise ValueError("Invalid pagination bounds.")
@@ -411,6 +416,9 @@ class LedgerQueries:
             if direction is not None:
                 where.append("t.direction=?")
                 params.append(direction)
+            if source is not None:
+                where.append("t.source=?")
+                params.append(source)
             if date_from:
                 where.append("t.transaction_date>=?")
                 params.append(date_from.isoformat())

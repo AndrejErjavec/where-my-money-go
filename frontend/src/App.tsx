@@ -35,6 +35,8 @@ import { DashboardPanel } from "@/features/dashboard/dashboard"
 import { RenameTransaction } from "@/features/ledger/rename-transaction"
 import type { TransactionAction } from "@/features/ledger/transaction-details"
 import { ReassignCategory } from "@/features/ledger/reassign-category"
+import { AddTransaction } from "@/features/ledger/add-transaction"
+import { DeleteTransaction } from "@/features/ledger/delete-transaction"
 import { CategoriesPage } from "@/features/categories/categories-page"
 import { CategoryColorsProvider } from "@/features/categories/category-colors"
 
@@ -251,6 +253,7 @@ function Dashboard() {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-3">
+              <AddTransaction onAdded={refresh} />
               <div className="flex items-center gap-2">
                 <Label htmlFor="theme">Theme</Label>
                 <SelectField
@@ -378,6 +381,15 @@ function Dashboard() {
       </SidebarInset>
       {transactionAction?.kind === "rename" && (
         <RenameTransaction
+          key={transactionAction.entry.id}
+          entry={transactionAction.entry}
+          returnFocus={transactionAction.trigger}
+          onClose={() => setTransactionAction(null)}
+          onChanged={refresh}
+        />
+      )}
+      {transactionAction?.kind === "delete" && (
+        <DeleteTransaction
           key={transactionAction.entry.id}
           entry={transactionAction.entry}
           returnFocus={transactionAction.trigger}
