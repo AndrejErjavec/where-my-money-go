@@ -145,17 +145,14 @@ class ManualTransactionTests(unittest.TestCase):
         self.assertEqual(self.client.get(members, params={"source": "imported"}).json()["total"], 0)
         self.assertEqual(self.client.get(members, params={"source": "manual"}).json()["total"], 1)
 
-    def test_delete_hides_a_manual_entry_everywhere_and_keeps_the_row(self):
+    def test_delete_removes_a_manual_entry_everywhere(self):
         self.upload()
         imported = self.history()["entries"][0]["id"]
         manual = self.add().json()["id"]
         url = f"/api/ledger/transactions/{manual}"
-        self.assertEqual(
-            self.client.delete(f"/api/ledger/transactions/{imported}").status_code, 409
-        )
         self.assertEqual(self.client.delete("/api/ledger/transactions/missing").status_code, 404)
         self.assertEqual(self.client.delete(url).status_code, 204)
-        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertEqual(self.client.delete(url).status_code, 404)
         self.assertEqual([e["id"] for e in self.history()["entries"]], [imported])
         self.assertEqual(self.client.get("/api/ledger/dashboard").json()["expenses"], "0.29")
         self.assertEqual(
@@ -167,7 +164,7 @@ class ManualTransactionTests(unittest.TestCase):
         transfer = {"is_internal_transfer": True, "expected_revision": 0}
         self.assertEqual(self.client.put(f"{url}/transfer", json=transfer).status_code, 404)
         self.assertEqual(self.client.get(f"{url}/category-context").status_code, 404)
-        self.assertEqual(self.count("transactions"), 2)
+        self.assertEqual(self.count("transactions"), 1)
 
     def test_upgrade_marks_existing_transactions_as_imported(self):
         old_path = self.path.parent / "old.sqlite3"

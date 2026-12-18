@@ -96,20 +96,18 @@ export function TransactionActions({
             >
               Reassign category
             </Menu.Item>
-            {entry.source === "manual" && (
-              <Menu.Item
-                className="cursor-default rounded-md px-3 py-2 text-destructive outline-none data-highlighted:bg-muted"
-                onClick={() =>
-                  onAction({
-                    entry,
-                    kind: "delete",
-                    trigger: trigger.current,
-                  })
-                }
-              >
-                Delete
-              </Menu.Item>
-            )}
+            <Menu.Item
+              className="cursor-default rounded-md px-3 py-2 text-destructive outline-none data-highlighted:bg-muted"
+              onClick={() =>
+                onAction({
+                  entry,
+                  kind: "delete",
+                  trigger: trigger.current,
+                })
+              }
+            >
+              Delete
+            </Menu.Item>
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>

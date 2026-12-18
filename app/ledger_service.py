@@ -51,6 +51,7 @@ from app.taxonomy_editor import (
     TaxonomyEditResult,
     TaxonomyView,
 )
+from app.transaction_deletion import delete_transaction
 from app.transaction_names import TransactionNames
 from app.transfer_store import TransferStore
 
@@ -104,7 +105,7 @@ class LedgerService:
         return created, page.entries[0]
 
     def delete_transaction(self, transaction_id: str) -> None:
-        ManualTransactions(self.review()).delete(transaction_id)
+        delete_transaction(self.store.ledger, LOCAL_OWNER_ID, transaction_id)
 
     def taxonomy(self, taxonomy_id: str | None) -> TaxonomySnapshot:
         if taxonomy_id is None:

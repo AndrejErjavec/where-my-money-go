@@ -139,7 +139,7 @@ class LedgerTests(unittest.TestCase):
                 db.execute(
                     "SELECT count(*) FROM schema_migrations WHERE component='ledger'"
                 ).fetchone()[0],
-                5,
+                6,
             )
             self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")

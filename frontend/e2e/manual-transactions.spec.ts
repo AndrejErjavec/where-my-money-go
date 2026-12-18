@@ -23,6 +23,7 @@ async function mockLedger(page: Page) {
     failures: 1,
     entries: [entry],
     sources: [] as (string | null)[],
+    deleted: [] as string[],
   }
   await page.route("**/api/**", (route) => {
     const request = route.request()
@@ -64,6 +65,7 @@ async function mockLedger(page: Page) {
       })
     }
     if (request.method() === "DELETE") {
+      state.deleted.push(url.pathname)
       state.entries = []
       return route.fulfill({ status: 204 })
     }
@@ -136,4 +138,27 @@ test("marks, filters and deletes a manual transaction", async ({ page }) => {
   await expect(
     page.getByText("No saved transactions match this view.")
   ).toBeVisible()
+})
+
+test("deletes an imported transaction after a permanent-deletion warning", async ({
+  page,
+}) => {
+  const state = await mockLedger(page)
+  state.entries = [
+    { ...entry, id: "imported-1", namen: "Synthetic shop", source: "imported" },
+  ]
+  await page.goto("/?page=history")
+  const table = page.getByRole("table", { name: "Saved transactions" })
+  await table
+    .getByRole("button", { name: "Actions for Synthetic shop" })
+    .click()
+  await page.getByRole("menuitem", { name: "Delete" }).click()
+  const dialog = page.getByRole("dialog", { name: "Delete transaction" })
+  await expect(dialog).toContainText("permanently deletes")
+  await expect(dialog).toContainText("will not add it back")
+  await dialog.getByRole("button", { name: "Delete transaction" }).click()
+  await expect(
+    page.getByText("No saved transactions match this view.")
+  ).toBeVisible()
+  expect(state.deleted).toEqual(["/api/ledger/transactions/imported-1"])
 })

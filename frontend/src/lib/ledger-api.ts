@@ -18,6 +18,10 @@ function count(value: unknown): number {
   }
   return value
 }
+// Added later than the other counts; an older backend omits it.
+function skippedDeleted(value: unknown): number {
+  return value === undefined ? 0 : count(value)
+}
 function flag(value: unknown): boolean {
   if (typeof value !== "boolean") throw new Error("Invalid ledger flag.")
   return value
@@ -109,6 +113,7 @@ export function parseUpload(value: unknown) {
       row_count: count(field(imported, "row_count")),
       inserted_count: count(field(imported, "inserted_count")),
       reused_count: count(field(imported, "reused_count")),
+      skipped_deleted_count: skippedDeleted(field(imported, "skipped_deleted_count")),
       already_imported: flag(field(imported, "already_imported")),
       account_id: nullableText(field(imported, "account_id")),
       account_created: flag(field(imported, "account_created")),

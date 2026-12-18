@@ -14,7 +14,7 @@ Entry point: `app.main:app` (`uvicorn app.main:app`). Layering: HTTP handler →
 | `ledger_service.py` | Coordinates upload, classify, review, history for the API | `test_ledger_api.py` |
 | `ledger_models.py` | Pydantic/typed response and request models for the ledger API | `test_ledger_api.py` |
 | `ledger_queries.py` | Read-only SQL: history, dashboard aggregates, review groups | `test_ledger_api.py`, `test_ledger_review.py` |
-| `ledger.py` | `LedgerStore`: schema access, atomic ingestion, duplicate candidates | `test_ledger.py` |
+| `ledger.py` | `LedgerStore`: schema access, atomic ingestion, duplicate candidates, tombstone skipping | `test_ledger.py` |
 | `import_service.py` | Import orchestration over CSV parse + ledger write | `test_import_service.py` |
 | `import_rules.py` | Automatic occurrence matching and explicit duplicate choices (`plan_import`); `PLACEHOLDER_COUNTERPARTY_KEYS`: a pending `POS terminal` row is linked to the executed row (same value date, direction, amount, currency, NAMEN) and its counterparty/fingerprint rewritten in `ledger.py` | `test_import_service.py` |
 | `csv_service.py` | Bank CSV decoding, column validation, decimal amounts | `test_csv_service.py` |
@@ -28,7 +28,8 @@ Entry point: `app.main:app` (`uvicorn app.main:app`). Layering: HTTP handler →
 | `category_colors.py` | Pure color rules: validation, legacy chart colors, distinct automatic assignment | `test_taxonomy_editor.py` |
 | `transfer_store.py` | Per-transaction own-account transfer markers and Undo | `test_transfers.py` |
 | `transaction_names.py` | Per-transaction display names with independent revision | `test_transaction_names.py` |
-| `manual_transactions.py` | Hand-entered transactions: preview, atomic create with category decision, soft delete | `test_manual_transactions.py` |
+| `manual_transactions.py` | Hand-entered transactions: preview, atomic create with category decision | `test_manual_transactions.py` |
+| `transaction_deletion.py` | Permanent atomic delete of any transaction and its per-transaction history; tombstone for imported rows; keeps category memory | `test_transaction_deletion.py` |
 
 ### Legacy description-only flow (compatibility only; do not add features)
 
@@ -53,12 +54,12 @@ Applied files are immutable; add a new numbered file instead of editing one. Tes
 | --- | --- | --- |
 | cache | `cache_001` | Legacy confirmed categories |
 | review | `review_001` | Legacy review imports, observations, decisions, batches |
-| ledger | `ledger_001` owners/accounts/imports/transactions; `_002` account number; `_003` `is_internal_transfer` + transfer history; `_004` `display_name`; `_005` `source`, `deleted_at` | Permanent ledger |
+| ledger | `ledger_001` owners/accounts/imports/transactions; `_002` account number; `_003` `is_internal_transfer` + transfer history; `_004` `display_name`; `_005` `source`, `deleted_at`; `_006` `deleted_transactions` tombstones | Permanent ledger |
 | tags | `tags_001` taxonomies/suggestions; `_002` transaction overrides; `_003` combined review batches; `_004` taxonomy scope and stable category identity; `_005` review batch `origin` (`person` or `ai_accept`); `_006` `category_colors`, `ai_suggestions.carried_from`, `taxonomy_change_log` | Tag memory and combined review |
 
 ### HTTP routes
 
-Ledger (`ledger_api.py`, prefix `/api/ledger`): `GET /context`; upload `POST` (imports; `detect_account` picks or creates the account from RAČUN); `GET /imports/{id}`; `POST /imports/{id}/classify`; `GET /transactions` (search, sort, direction and any-of `category_id`/`untagged` before pagination); `GET /dashboard`; `GET /transactions/{id}/category-context`; `GET|PUT /taxonomy` (categories with colors; atomic edit); `GET /taxonomy/retag-preview`; `POST /taxonomy/retag` (explicit bounded AI re-tag, never touches human decisions); `POST /transactions/preview`, `POST /transactions`, `DELETE /transactions/{id}` (manual entries; `source` filters transaction lists, dashboard and review groups); `PUT /transactions/{id}/name`; `PUT /transactions/{id}/transfer`; `POST /transfer-changes/{batch}/undo`; `GET /review/groups` (filters include `import_id`, `unreviewed`, `accepted_from_ai`, member-date/amount sort); `GET /review/accept-preview`; `POST /review/accept`; `POST /review/classify` (explicit bounded AI tagging of untagged group members); `GET /review/groups/{group}/transactions` (search and sort within the fixed group); `POST /review/changes`; `POST /review/changes/{batch}/undo`.
+Ledger (`ledger_api.py`, prefix `/api/ledger`): `GET /context`; upload `POST` (imports; `detect_account` picks or creates the account from RAČUN); `GET /imports/{id}`; `POST /imports/{id}/classify`; `GET /transactions` (search, sort, direction and any-of `category_id`/`untagged` before pagination); `GET /dashboard`; `GET /transactions/{id}/category-context`; `GET|PUT /taxonomy` (categories with colors; atomic edit); `GET /taxonomy/retag-preview`; `POST /taxonomy/retag` (explicit bounded AI re-tag, never touches human decisions); `POST /transactions/preview`, `POST /transactions` (manual entries), `DELETE /transactions/{id}` (any transaction, permanent; `source` filters transaction lists, dashboard and review groups); `PUT /transactions/{id}/name`; `PUT /transactions/{id}/transfer`; `POST /transfer-changes/{batch}/undo`; `GET /review/groups` (filters include `import_id`, `unreviewed`, `accepted_from_ai`, member-date/amount sort); `GET /review/accept-preview`; `POST /review/accept`; `POST /review/classify` (explicit bounded AI tagging of untagged group members); `GET /review/groups/{group}/transactions` (search and sort within the fixed group); `POST /review/changes`; `POST /review/changes/{batch}/undo`.
 
 Legacy (`main.py`): `GET /health`, `POST /api/categorize`, `POST /api/cache/confirm`, `GET|PUT /api/cache/categories`, `PUT /api/cache/categories/batch`, `GET /api/review/groups`, `POST /api/review/changes`, `POST /api/review/changes/{batch}/undo`, `POST /api/recategorize/cache`.
 
@@ -78,7 +79,7 @@ Legacy (`main.py`): `GET /health`, `POST /api/categorize`, `POST /api/cache/conf
 | `components/ui/` | shadcn-style primitives (incl. `multi-select-field`); no domain knowledge | none |
 | `features/ledger/transaction-filters.tsx` | Shared search, signed amount/value-date sorting and optional type selector for all ledger lists | `e2e/ledger.spec.ts`, `e2e/dashboard.spec.ts`, `e2e/workflows.spec.ts` |
 | `features/ledger/` | Import (`ledger-panel`, `use-ledger-upload`, `accept-suggestions`), duplicates, history (incl. category multi-select filter), row/detail views, rename, reassign category, `retry-tagging.tsx` Review AI action/activity log | `e2e/ledger.spec.ts`, `e2e/transaction-names.spec.ts`, `e2e/review-tagging.spec.ts` |
-| `features/ledger/add-transaction.tsx`, `manual-draft.ts`, `delete-transaction.tsx`, `source-badge.tsx` | Manual entry dialog and draft, delete confirmation, Manual badge | `e2e/manual-transactions.spec.ts` |
+| `features/ledger/add-transaction.tsx`, `manual-draft.ts`, `delete-transaction.tsx`, `source-badge.tsx` | Manual entry dialog and draft, delete confirmation (all sources), Manual badge | `e2e/manual-transactions.spec.ts` |
 | `features/categories/` | Categories page: searchable `category-list` plus `category-editor` (list-and-editor layout, sticky save bar; `categories-page` owns drafts, pure `category-draft` holds status/search/sort/validation), post-save `retag-offer`, shared server colors (`category-colors` provider/hooks) and `category-badge` | `tests/category-draft.test.ts`, `e2e/categories.spec.ts` |
 | `features/dashboard/` | Filters, split totals, category bands and mini-bars, transaction list | `tests/dashboard.test.ts`, `e2e/dashboard.spec.ts` |
 

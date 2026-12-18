@@ -65,8 +65,11 @@ export function DeleteTransaction({
             {entry.amount} {entry.currency}
           </p>
           <p className="text-sm text-muted-foreground">
-            It is removed from your lists and totals. A category you chose stays
-            saved for matching transactions. This cannot be undone here.
+            This permanently deletes the transaction and its review history. A
+            category you chose stays saved for matching transactions.
+            {entry.source === "imported" &&
+              " Importing an overlapping CSV will not add it back."}{" "}
+            This cannot be undone.
           </p>
           {error && (
             <p role="alert" className="text-sm text-destructive">

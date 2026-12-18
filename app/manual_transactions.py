@@ -211,21 +211,3 @@ class ManualTransactions:
             raise ManualTransactionConflict(
                 "This entry was already saved with other values. Check History before adding it again."
             )
-
-    def delete(self, transaction_id: str) -> None:
-        """Hide a manual entry. Repeating the request is harmless."""
-        with closing(self.store.ledger.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute(
-                "SELECT source FROM transactions WHERE owner_id=? AND id=?",
-                (LOCAL_OWNER_ID, transaction_id),
-            ).fetchone()
-            if row is None:
-                raise LedgerNotFound("Transaction not found.")
-            if row["source"] != "manual":
-                raise ManualTransactionConflict("Only manually added transactions can be deleted.")
-            db.execute(
-                """UPDATE transactions SET deleted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                WHERE owner_id=? AND id=? AND deleted_at IS NULL""",
-                (LOCAL_OWNER_ID, transaction_id),
-            )

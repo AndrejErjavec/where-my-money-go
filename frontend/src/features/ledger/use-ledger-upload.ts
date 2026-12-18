@@ -137,7 +137,10 @@ export function useLedgerUpload(onSaved: () => void) {
         setNotice(
           (result.imported.already_imported
             ? "This CSV was already imported. No duplicate transactions were added."
-            : `Saved ${result.imported.inserted_count} new transactions; linked ${result.imported.reused_count} existing transactions.`) +
+            : `Saved ${result.imported.inserted_count} new transactions; linked ${result.imported.reused_count} existing transactions.` +
+                (result.imported.skipped_deleted_count > 0
+                  ? ` Left out ${result.imported.skipped_deleted_count} you deleted earlier.`
+                  : "")) +
             (result.imported.account_created
               ? " A new account was created from the file's account number."
               : "")

@@ -180,6 +180,16 @@ class LedgerStore:
                 return ImportResult(
                     "needs_review", None, len(rows), conflicts=conflicts, account_id=account_id
                 )
+            # A deleted imported transaction stays deleted: each tombstone absorbs one surplus
+            # incoming occurrence of its fingerprint, unless the user explicitly asked for a new row.
+            tombstones = {
+                fingerprint: db.execute(
+                    """SELECT COUNT(*) FROM deleted_transactions WHERE owner_id=? AND account_id=?
+                    AND fingerprint_version=? AND fingerprint=?""",
+                    (owner_id, account_id, FINGERPRINT_VERSION, fingerprint),
+                ).fetchone()[0]
+                for fingerprint in {row.fingerprint for row in rows}
+            }
             if account_created:
                 db.execute(
                     "INSERT INTO accounts(id,owner_id,name,currency,account_number) VALUES (?,?,?,'EUR',?)",
@@ -197,9 +207,18 @@ class LedgerStore:
                 (import_id, owner_id, account_id, file_hash, PARSER_VERSION, len(rows)),
             )
             inserted_count = 0
+            skipped_deleted_count = 0
             for row in rows:
                 transaction = row.transaction
                 transaction_id = targets[transaction.row_number]
+                if (
+                    transaction_id is None
+                    and transaction.row_number not in decisions
+                    and tombstones[row.fingerprint] > 0
+                ):
+                    tombstones[row.fingerprint] -= 1
+                    skipped_deleted_count += 1
+                    continue
                 if transaction_id is None:
                     transaction_id = uuid4().hex
                     db.execute(
@@ -275,7 +294,8 @@ class LedgerStore:
                 import_id,
                 len(rows),
                 inserted_count=inserted_count,
-                reused_count=len(rows) - inserted_count,
+                reused_count=len(rows) - inserted_count - skipped_deleted_count,
+                skipped_deleted_count=skipped_deleted_count,
                 account_id=account_id,
                 account_created=account_created,
             )

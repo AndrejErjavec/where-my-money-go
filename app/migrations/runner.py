@@ -18,6 +18,7 @@ MIGRATIONS = {
         Path(__file__).with_name("ledger_003.sql"),
         Path(__file__).with_name("ledger_004.sql"),
         Path(__file__).with_name("ledger_005.sql"),
+        Path(__file__).with_name("ledger_006.sql"),
     ),
 }
 

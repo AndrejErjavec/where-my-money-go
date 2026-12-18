@@ -39,6 +39,8 @@ class ImportResult:
     row_count: int
     inserted_count: int = 0
     reused_count: int = 0
+    # Rows left out because the user deleted that transaction earlier.
+    skipped_deleted_count: int = 0
     already_imported: bool = False
     conflicts: tuple[DuplicateCandidate, ...] = ()
     account_id: str | None = None
