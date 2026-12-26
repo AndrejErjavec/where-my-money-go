@@ -51,17 +51,28 @@ class TransferStore:
     ) -> TransferChange:
         with closing(self.ledger.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute(
-                "SELECT * FROM transactions WHERE owner_id=? AND id=? AND deleted_at IS NULL",
-                (owner_id, transaction_id),
-            ).fetchone()
-            if row is None:
-                raise LedgerNotFound("Transaction not found.")
-            if row["transfer_revision"] != expected_revision:
-                raise TransferConflict("Transfer status changed; refresh before saving again.")
-            if bool(row["is_internal_transfer"]) == value:
-                return TransferChange(None, transaction_id, value, expected_revision)
-            return self._write(db, owner_id, row, value)
+            return self.set_transfer_in(db, owner_id, transaction_id, value, expected_revision)
+
+    def set_transfer_in(
+        self,
+        db: sqlite3.Connection,
+        owner_id: str,
+        transaction_id: str,
+        value: bool,
+        expected_revision: int,
+    ) -> TransferChange:
+        """Set the marker inside a caller-owned write transaction."""
+        row = db.execute(
+            "SELECT * FROM transactions WHERE owner_id=? AND id=? AND deleted_at IS NULL",
+            (owner_id, transaction_id),
+        ).fetchone()
+        if row is None:
+            raise LedgerNotFound("Transaction not found.")
+        if row["transfer_revision"] != expected_revision:
+            raise TransferConflict("Transfer status changed; refresh before saving again.")
+        if bool(row["is_internal_transfer"]) == value:
+            return TransferChange(None, transaction_id, value, expected_revision)
+        return self._write(db, owner_id, row, value)
 
     def undo(self, owner_id: str, batch_id: str) -> TransferChange:
         with closing(self.ledger.connect()) as db, db:

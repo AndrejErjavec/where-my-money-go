@@ -9,7 +9,7 @@ import { ReturnNote } from "./return-note"
 
 export interface TransactionAction {
   entry: LedgerTransaction
-  kind: "rename" | "category" | "returns" | "delete"
+  kind: "edit" | "returns" | "delete"
   trigger: HTMLButtonElement | null
 }
 
@@ -62,6 +62,18 @@ export function TransactionActions({
   onAction: (action: TransactionAction) => void
 }) {
   const trigger = useRef<HTMLButtonElement>(null)
+  const item = (
+    kind: TransactionAction["kind"],
+    label: string,
+    className = ""
+  ) => (
+    <Menu.Item
+      className={`cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted ${className}`}
+      onClick={() => onAction({ entry, kind, trigger: trigger.current })}
+    >
+      {label}
+    </Menu.Item>
+  )
   return (
     <Menu.Root>
       <Menu.Trigger
@@ -74,57 +86,14 @@ export function TransactionActions({
       <Menu.Portal>
         <Menu.Positioner align="end" sideOffset={4} className="z-50">
           <Menu.Popup className="min-w-44 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-lg outline-none">
-            <Menu.Item
-              className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
-              onClick={() =>
-                onAction({
-                  entry,
-                  kind: "rename",
-                  trigger: trigger.current,
-                })
-              }
-            >
-              Rename
-            </Menu.Item>
-            <Menu.Item
-              className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
-              onClick={() =>
-                onAction({
-                  entry,
-                  kind: "category",
-                  trigger: trigger.current,
-                })
-              }
-            >
-              Reassign category
-            </Menu.Item>
+            {item("edit", "Edit")}
             {(!entry.is_internal_transfer ||
-              entry.returned_amount !== "0.00") && (
-              <Menu.Item
-                className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
-                onClick={() =>
-                  onAction({
-                    entry,
-                    kind: "returns",
-                    trigger: trigger.current,
-                  })
-                }
-              >
-                {entry.direction === "expense" ? "Returns" : "Refund for…"}
-              </Menu.Item>
-            )}
-            <Menu.Item
-              className="cursor-default rounded-md px-3 py-2 text-destructive outline-none data-highlighted:bg-muted"
-              onClick={() =>
-                onAction({
-                  entry,
-                  kind: "delete",
-                  trigger: trigger.current,
-                })
-              }
-            >
-              Delete
-            </Menu.Item>
+              entry.returned_amount !== "0.00") &&
+              item(
+                "returns",
+                entry.direction === "expense" ? "Returns" : "Refund for…"
+              )}
+            {item("delete", "Delete", "text-destructive")}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>

@@ -51,6 +51,8 @@ from app.tag_resolution import TagRevisionConflict
 from app.tag_store import TagStore
 from app.taxonomy import CategoryDefinition, TaxonomyConflict, TaxonomySnapshot
 from app.taxonomy_editor import CategoryEdit, RetagScope, TaxonomyEditResult, TaxonomyView
+from app.transaction_edit import CategoryEdit as TransactionCategoryEdit
+from app.transaction_edit import NameEdit, TransferEdit
 
 router = APIRouter(prefix="/api/ledger", tags=["ledger"])
 
@@ -486,6 +488,56 @@ def rename_transaction(
 ) -> TransactionNameChange:
     with translate_errors():
         return service.rename_transaction(transaction_id, body.display_name, body.expected_revision)
+
+
+class NameEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: Annotated[str, Field(strict=True, min_length=1, max_length=200)] | None
+    expected_revision: Annotated[int, Field(strict=True, ge=0, lt=9_007_199_254_740_991)]
+
+
+class CategoryEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    category: Annotated[str, Field(min_length=1, max_length=200)]
+    group_revision: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    taxonomy_version: Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class TransferEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_internal_transfer: Annotated[bool, Field(strict=True)]
+    expected_revision: Annotated[int, Field(strict=True, ge=0, le=9_007_199_254_740_991)]
+
+
+class TransactionEditRequest(BaseModel):
+    """Omitted or null parts are left unchanged."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: NameEditRequest | None = None
+    category: CategoryEditRequest | None = None
+    transfer: TransferEditRequest | None = None
+
+
+@router.put("/transactions/{transaction_id}")
+def edit_transaction(
+    transaction_id: str, body: TransactionEditRequest, service: Service
+) -> TransactionView:
+    with translate_errors():
+        return service.edit_transaction(
+            transaction_id,
+            taxonomy_version=body.category.taxonomy_version if body.category else None,
+            name=NameEdit(body.name.display_name, body.name.expected_revision)
+            if body.name
+            else None,
+            category=TransactionCategoryEdit(body.category.category, body.category.group_revision)
+            if body.category
+            else None,
+            transfer=TransferEdit(
+                body.transfer.is_internal_transfer, body.transfer.expected_revision
+            )
+            if body.transfer
+            else None,
+        )
 
 
 class TransferRequest(BaseModel):

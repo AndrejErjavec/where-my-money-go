@@ -34,9 +34,8 @@ import { ReviewPanel, type ReviewScope } from "@/components/review-panel"
 import { LedgerPanel } from "@/features/ledger/ledger-panel"
 import { DashboardPanel } from "@/features/dashboard/dashboard"
 import { InsightsPanel } from "@/features/insights/insights"
-import { RenameTransaction } from "@/features/ledger/rename-transaction"
+import { EditTransaction } from "@/features/ledger/edit-transaction"
 import type { TransactionAction } from "@/features/ledger/transaction-details"
-import { ReassignCategory } from "@/features/ledger/reassign-category"
 import { AddTransaction } from "@/features/ledger/add-transaction"
 import { DeleteTransaction } from "@/features/ledger/delete-transaction"
 import { ManageReturns } from "@/features/ledger/manage-returns"
@@ -414,13 +413,16 @@ function Dashboard() {
           </footer>
         </div>
       </SidebarInset>
-      {transactionAction?.kind === "rename" && (
-        <RenameTransaction
+      {transactionAction?.kind === "edit" && (
+        <EditTransaction
           key={transactionAction.entry.id}
           entry={transactionAction.entry}
           returnFocus={transactionAction.trigger}
           onClose={() => setTransactionAction(null)}
           onChanged={refresh}
+          onOpen={(kind, entry) =>
+            setTransactionAction({ ...transactionAction, kind, entry })
+          }
         />
       )}
       {transactionAction?.kind === "returns" &&
@@ -445,15 +447,6 @@ function Dashboard() {
         )}
       {transactionAction?.kind === "delete" && (
         <DeleteTransaction
-          key={transactionAction.entry.id}
-          entry={transactionAction.entry}
-          returnFocus={transactionAction.trigger}
-          onClose={() => setTransactionAction(null)}
-          onChanged={refresh}
-        />
-      )}
-      {transactionAction?.kind === "category" && (
-        <ReassignCategory
           key={transactionAction.entry.id}
           entry={transactionAction.entry}
           returnFocus={transactionAction.trigger}
