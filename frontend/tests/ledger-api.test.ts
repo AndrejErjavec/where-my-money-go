@@ -7,7 +7,7 @@ import {
   parseHistory,
   parseUpload,
   uploadLedger,
-  renameLedgerTransaction,
+  editLedgerTransaction,
 } from "../src/lib/ledger-api.ts"
 
 const conflict = {
@@ -40,7 +40,24 @@ const row = {
   tag: null,
 }
 
-test("transaction names are additive and rename requests carry revisions and explicit reset", async (t) => {
+test("a transaction edit sends every change in one request", async (t) => {
+  const edit = {
+    name: { display_name: null, expected_revision: 3 },
+    category: null,
+    transfer: { is_internal_transfer: true, expected_revision: 1 },
+  }
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "/api/ledger/transactions/transaction%2Fid")
+    assert.equal(init.method, "PUT")
+    assert.deepEqual(JSON.parse(String(init.body)), edit)
+    return new Response(JSON.stringify({ id: "transaction/id" }))
+  })
+  assert.deepEqual(await editLedgerTransaction("transaction/id", edit), {
+    id: "transaction/id",
+  })
+})
+
+test("transaction names are additive and validated", () => {
   const legacy = { entries: [row], total: 1, limit: 50, offset: 0 }
   assert.equal(parseHistory(legacy).entries[0].display_name, null)
   assert.equal(parseHistory(legacy).entries[0].name_revision, 0)
@@ -58,25 +75,6 @@ test("transaction names are additive and rename requests carry revisions and exp
       parseHistory({ ...legacy, entries: [{ ...renamed, ...invalid }] })
     )
   }
-  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    assert.equal(url, "/api/ledger/transactions/transaction%2Fid/name")
-    assert.equal(init.method, "PUT")
-    assert.equal(typeof init.body, "string")
-    const payload: unknown = JSON.parse(String(init.body))
-    assert.deepEqual(payload, { display_name: null, expected_revision: 3 })
-    return new Response(
-      JSON.stringify({
-        transaction_id: "transaction/id",
-        display_name: null,
-        name_revision: 4,
-      })
-    )
-  })
-  assert.deepEqual(await renameLedgerTransaction("transaction/id", null, 3), {
-    transaction_id: "transaction/id",
-    display_name: null,
-    name_revision: 4,
-  })
 })
 
 test("history preserves decimal strings and rejects numeric amounts or unknown domain states", () => {

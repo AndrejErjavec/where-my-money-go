@@ -58,6 +58,8 @@ from app.taxonomy_editor import (
     TaxonomyView,
 )
 from app.transaction_deletion import delete_transaction
+from app.transaction_edit import CategoryEdit as TransactionCategoryEdit
+from app.transaction_edit import NameEdit, TransferEdit, edit_transaction
 from app.transaction_names import TransactionNames
 from app.transaction_returns import ReturnStore
 from app.transfer_store import TransferStore
@@ -95,6 +97,31 @@ class LedgerService:
         return TransactionNames(self.store.ledger).rename(
             LOCAL_OWNER_ID, transaction_id, name, expected_revision
         )
+
+    def edit_transaction(
+        self,
+        transaction_id: str,
+        *,
+        taxonomy_version: str | None = None,
+        name: NameEdit | None = None,
+        category: TransactionCategoryEdit | None = None,
+        transfer: TransferEdit | None = None,
+    ) -> TransactionView:
+        snapshot = self.taxonomy(None)
+        if category is not None and snapshot.id != taxonomy_version:
+            raise TaxonomyConflict("Taxonomy changed; refresh before saving.")
+        edit_transaction(
+            self.review(),
+            snapshot,
+            transaction_id,
+            name=name,
+            category=category,
+            transfer=transfer,
+        )
+        page = self.history(transaction_ids=[transaction_id], limit=1)
+        if not page.entries:
+            raise LedgerNotFound("Transaction not found.")
+        return page.entries[0]
 
     def manual_preview(
         self, namen: str, direction: Literal["income", "expense"], counterparty: str | None

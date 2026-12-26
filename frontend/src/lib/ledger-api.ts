@@ -538,6 +538,30 @@ export function previewLedgerTransaction(context: ManualContext) {
     jsonPost(context)
   )
 }
+export interface LedgerTransactionEdit {
+  name: { display_name: string | null; expected_revision: number } | null
+  category: {
+    category: string
+    group_revision: string
+    taxonomy_version: string
+  } | null
+  transfer: {
+    is_internal_transfer: boolean
+    expected_revision: number
+  } | null
+}
+/** Saves every non-null part, or nothing when any part is stale or invalid. */
+export function editLedgerTransaction(id: string, edit: LedgerTransactionEdit) {
+  return request(
+    `/transactions/${encodeURIComponent(id)}`,
+    (value) => ({ id: text(field(value, "id")) }),
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(edit),
+    }
+  )
+}
 export function addLedgerTransaction(entry: ManualTransaction) {
   return request(
     "/transactions",
@@ -549,62 +573,6 @@ export function deleteLedgerTransaction(id: string) {
   return request(`/transactions/${encodeURIComponent(id)}`, () => undefined, {
     method: "DELETE",
   })
-}
-
-export function renameLedgerTransaction(
-  id: string,
-  name: string | null,
-  revision: number
-) {
-  return request(
-    `/transactions/${encodeURIComponent(id)}/name`,
-    (value) => ({
-      transaction_id: text(field(value, "transaction_id")),
-      display_name: nullableText(field(value, "display_name")),
-      name_revision: count(field(value, "name_revision")),
-    }),
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ display_name: name, expected_revision: revision }),
-    }
-  )
-}
-
-function parseTransferChange(value: unknown) {
-  return {
-    batch_id: nullableText(field(value, "batch_id")),
-    transaction_id: text(field(value, "transaction_id")),
-    is_internal_transfer: flag(field(value, "is_internal_transfer")),
-    transfer_revision: count(field(value, "transfer_revision")),
-  }
-}
-export function setLedgerTransfer(
-  id: string,
-  value: boolean,
-  revision: number
-) {
-  return request(
-    `/transactions/${encodeURIComponent(id)}/transfer`,
-    parseTransferChange,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        is_internal_transfer: value,
-        expected_revision: revision,
-      }),
-    }
-  )
-}
-export function undoLedgerTransfer(batchId: string) {
-  return request(
-    `/transfer-changes/${encodeURIComponent(batchId)}/undo`,
-    parseTransferChange,
-    {
-      method: "POST",
-    }
-  )
 }
 
 function parseLedgerReviewGroup(row: unknown) {

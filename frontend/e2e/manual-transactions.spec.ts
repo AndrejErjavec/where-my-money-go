@@ -130,7 +130,10 @@ test("marks, filters and deletes a manual transaction", async ({ page }) => {
   await table
     .getByRole("button", { name: "Actions for Synthetic cash coffee" })
     .click()
-  await page.getByRole("menuitem", { name: "Delete" }).click()
+  await page
+    .getByRole("dialog", { name: "Edit transaction" })
+    .getByRole("button", { name: "Delete" })
+    .click()
   await page
     .getByRole("dialog", { name: "Delete transaction" })
     .getByRole("button", { name: "Delete transaction" })
@@ -152,7 +155,10 @@ test("deletes an imported transaction after a permanent-deletion warning", async
   await table
     .getByRole("button", { name: "Actions for Synthetic shop" })
     .click()
-  await page.getByRole("menuitem", { name: "Delete" }).click()
+  await page
+    .getByRole("dialog", { name: "Edit transaction" })
+    .getByRole("button", { name: "Delete" })
+    .click()
   const dialog = page.getByRole("dialog", { name: "Delete transaction" })
   await expect(dialog).toContainText("permanently deletes")
   await expect(dialog).toContainText("will not add it back")

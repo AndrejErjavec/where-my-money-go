@@ -107,16 +107,15 @@ test("real ledger import, retry, deduplication and filtered dashboard survive re
       exact: true,
     })
     .click()
-  await page.getByRole("menuitem", { name: "Rename", exact: true }).click()
   const renameDialog = page.getByRole("dialog", {
-    name: "Rename transaction",
+    name: "Edit transaction",
     exact: true,
   })
   await renameDialog
     .getByLabel("Transaction name", { exact: true })
     .fill("Weekly groceries")
   await renameDialog
-    .getByRole("button", { name: "Save name", exact: true })
+    .getByRole("button", { name: "Save changes", exact: true })
     .click()
   await expect(renameDialog).toBeHidden()
   await expect(
@@ -151,7 +150,6 @@ test("real ledger import, retry, deduplication and filtered dashboard survive re
   await namedList
     .getByRole("button", { name: "Actions for Weekly groceries", exact: true })
     .click()
-  await page.getByRole("menuitem", { name: "Rename", exact: true }).click()
   await expect(
     renameDialog.getByLabel("Transaction name", { exact: true })
   ).toHaveValue("Weekly groceries")
@@ -161,6 +159,9 @@ test("real ledger import, retry, deduplication and filtered dashboard survive re
   })
   await renameDialog
     .getByRole("button", { name: "Restore original name", exact: true })
+    .click()
+  await renameDialog
+    .getByRole("button", { name: "Save changes", exact: true })
     .click()
   await expect(renameDialog).toBeHidden()
   await expect(
@@ -187,11 +188,8 @@ test("real ledger import, retry, deduplication and filtered dashboard survive re
       exact: true,
     })
     .click()
-  await page
-    .getByRole("menuitem", { name: "Reassign category", exact: true })
-    .click()
   const categoryDialog = page.getByRole("dialog", {
-    name: "Reassign category",
+    name: "Edit transaction",
     exact: true,
   })
   await selectOption(
@@ -199,26 +197,26 @@ test("real ledger import, retry, deduplication and filtered dashboard survive re
     "Unknown"
   )
   await categoryDialog
-    .getByRole("button", { name: "Save category", exact: true })
+    .getByRole("button", { name: "Save changes", exact: true })
     .click()
-  await expect(categoryDialog.getByRole("status")).toContainText(
-    "Category saved for 1 matching transactions."
-  )
-  // The dialog makes the background list inert until Done; check the saved API
-  // state here, then verify the visible list after Undo closes the dialog.
+  await expect(categoryDialog).toBeHidden()
   const assigned = parseHistory(
     await (await page.request.get("/api/ledger/transactions")).json()
   ).entries.find((entry) => entry.namen === "Synthetic shop REST 2")
   expect(assigned?.tag?.category_name).toBe("Unknown")
   expect(assigned?.tag?.reviewed).toBe(true)
-  await categoryDialog
-    .getByRole("button", { name: "Undo category change", exact: true })
+  await namedList
+    .getByRole("button", {
+      name: "Actions for Synthetic shop REST 2",
+      exact: true,
+    })
     .click()
-  await expect(categoryDialog.getByRole("status")).toHaveText(
-    "Previous category decisions restored."
+  await selectOption(
+    categoryDialog.getByLabel("Category", { exact: true }),
+    "Bank fees"
   )
   await categoryDialog
-    .getByRole("button", { name: "Done", exact: true })
+    .getByRole("button", { name: "Save changes", exact: true })
     .click()
   await expect(categoryDialog).toBeHidden()
   await expect(
