@@ -314,7 +314,7 @@ make check-browser  # Playwright workflows
 
 Ruff checks `app/` and `tests/`. Mypy checks all application modules in `app/`, including function bodies, and requires annotated function signatures and parameterized generics. Tests are executed and linted but are not yet statically type-checked. Use `make format-backend` to apply Ruff's safe lint fixes and formatting, then review the diff. To run just the backend tests: `uv run --locked python -m unittest discover -s tests -v`.
 
-GitHub Actions runs the backend checks on pushes and pull requests using these same commands; frontend and browser checks are run locally only. CI installs dependencies from lockfiles and uses placeholder AI credentials with a local-only provider URL. No deployment is performed. After the workflow has run on GitHub, configure branch protection to require **Backend checks**; adding the workflow alone does not block merges.
+GitHub Actions runs the backend, frontend and browser checks on pushes and pull requests using these same commands. CI installs dependencies from lockfiles and uses placeholder AI credentials with a local-only provider URL. No deployment is performed. After the workflow has run on GitHub, configure branch protection to require **Backend checks** and **Frontend and browser checks**; adding the workflow alone does not block merges.
 
 For an approved dependency change, edit `pyproject.toml` (or use `uv add` / `uv add --dev`), run `uv lock` and `uv sync --locked`, and review both declaration and lockfile changes. Use targeted upgrades such as `uv lock --upgrade-package PACKAGE` deliberately; do not refresh unrelated dependencies. Commit `uv.lock` with Python dependency changes. The previous `requirements.txt` is replaced by this workflow.
 

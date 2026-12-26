@@ -101,7 +101,7 @@ Run browser checks only when UI interaction or API mocks changed. The map of tes
 - Test observable behavior and domain invariants rather than private implementation details. Do not add tests for trivial markup or tests that only repeat the implementation.
 - Do not delete regression tests, relax assertions, disable lint/type checks, or hide failures to make a change pass. Report pre-existing failures and fix unrelated ones separately.
 - Declare Python dependencies in `pyproject.toml` and regenerate `uv.lock` with uv; never edit the lockfile manually. Use `uv sync --locked` for reproducible setup. Dependency upgrades are explicit tasks; do not regenerate a lockfile to bypass CI failures.
-- GitHub Actions runs only `make check-backend` (plus the container build/smoke test) on pushes and pull requests. Frontend and browser checks are local-only: run them yourself when the change requires them. Keep these commands aligned with local verification. Do not exclude backend modules or add blanket type/lint suppressions to pass checks. Mypy currently checks application code, while Ruff checks application code and tests. Migrations tooling remains a separate foundation task.
+- GitHub Actions runs `make check-backend`, `make check-frontend` and `make check-browser` (plus the container build/smoke test) on pushes and pull requests. Still run the checks your change requires locally before finishing. Keep these commands aligned with local verification. Do not exclude backend modules or add blanket type/lint suppressions to pass checks. Mypy currently checks application code, while Ruff checks application code and tests. Migrations tooling remains a separate foundation task.
 
 ## Definition of done
 

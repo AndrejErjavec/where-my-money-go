@@ -1,0 +1,30 @@
+name: Factory task
+description: A task an agent can build into a pull request
+body:
+  - type: markdown
+    attributes:
+      value: This repository is public. Use synthetic examples only.
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome
+      description: What should be different, and why?
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Acceptance criteria
+      description: Observable behavior, one checkbox per line.
+      value: "- [ ] "
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Out of scope
+  - type: textarea
+    id: approvals
+    attributes:
+      label: Approved gates
+      description: Gated actions from AGENTS.md that you authorize for this task (new dependency, migration file, breaking API change). Empty means none.
