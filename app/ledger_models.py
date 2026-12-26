@@ -10,6 +10,10 @@ TransactionSort = Literal["date_desc", "date_asc", "amount_desc", "amount_asc"]
 ReviewSort = Literal["group_size", "date_desc", "date_asc", "amount_desc", "amount_asc"]
 
 
+def decimal_amount(minor: int) -> str:
+    return f"{'-' if minor < 0 else ''}{abs(minor) // 100}.{abs(minor) % 100:02d}"
+
+
 class LedgerNotFound(ValueError):
     """A requested record is absent from the trusted owner scope."""
 
@@ -76,6 +80,11 @@ class TransactionView:
     display_name: str | None = None
     name_revision: int = 0
     source: TransactionSource = "imported"
+    # Money that came back (expense) or was used as a return (income), and what still counts.
+    # net_amount keeps the sign of amount, which is never changed.
+    returned_amount: str = "0.00"
+    net_amount: str = "0.00"
+    returns_revision: int = 0
 
 
 @dataclass(frozen=True)
@@ -102,6 +111,163 @@ class DashboardView:
     expenses: str
     currency: Literal["EUR"]
     categories: tuple[CategoryTotal, ...]
+    returned_count: int = 0
+
+
+@dataclass(frozen=True)
+class InsightMonth:
+    month: str
+    income: str
+    expenses: str
+    net: str
+    # Unfinished or only partly imported; left out of averages and comparisons.
+    partial: bool
+    has_data: bool
+
+
+@dataclass(frozen=True)
+class InsightSummary:
+    months: int
+    average_expenses: str
+    net: str
+    savings_rate: str | None
+
+
+@dataclass(frozen=True)
+class InsightCategory:
+    category_id: str | None
+    category_name: str
+    total: str
+    # One entry per month of InsightsView.months, in the same order.
+    amounts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class InsightChangeCategory:
+    category_id: str | None
+    category_name: str
+    current: str
+    average: str
+    difference: str
+
+
+@dataclass(frozen=True)
+class InsightChange:
+    month: str
+    partial: bool
+    baseline_months: tuple[str, ...]
+    options: tuple[str, ...]
+    current: str
+    average: str
+    difference: str
+    categories: tuple[InsightChangeCategory, ...]
+
+
+@dataclass(frozen=True)
+class InsightMerchant:
+    name: str
+    amount: str
+    count: int
+    average: str
+
+
+@dataclass(frozen=True)
+class InsightsView:
+    currency: Literal["EUR"]
+    data_from: str | None
+    data_to: str | None
+    undated_count: int
+    months: tuple[InsightMonth, ...]
+    current: InsightSummary | None
+    previous: InsightSummary | None
+    categories: tuple[InsightCategory, ...]
+    change: InsightChange | None
+    untagged: str
+    untagged_share: str | None
+    merchants: tuple[InsightMerchant, ...]
+    unattributed_amount: str
+    unattributed_count: int
+    largest: tuple[TransactionView, ...]
+
+
+@dataclass(frozen=True)
+class ReturnSource:
+    """An incoming transaction and how much of it is not yet used as a return."""
+
+    transaction_id: str
+    transaction_date: str | None
+    namen: str
+    display_name: str | None
+    counterparty: str | None
+    amount: str
+    available: str
+
+
+@dataclass(frozen=True)
+class ReturnEntry:
+    id: str
+    amount: str
+    source: ReturnSource | None
+
+
+@dataclass(frozen=True)
+class ReturnsView:
+    transaction_id: str
+    amount: str
+    returned_amount: str
+    remaining_amount: str
+    returns_revision: int
+    returns: tuple[ReturnEntry, ...]
+
+
+@dataclass(frozen=True)
+class ReturnCandidatePage:
+    entries: tuple[ReturnSource, ...]
+    total: int
+    limit: int
+    offset: int
+
+
+@dataclass(frozen=True)
+class RefundTarget:
+    """A purchase as seen from the incoming side. Saving a refund needs its returns_revision."""
+
+    transaction_id: str
+    transaction_date: str | None
+    namen: str
+    display_name: str | None
+    counterparty: str | None
+    amount: str
+    remaining: str
+    returns_revision: int
+
+
+@dataclass(frozen=True)
+class RefundLink:
+    id: str
+    amount: str
+    purchase: RefundTarget
+
+
+@dataclass(frozen=True)
+class RefundsView:
+    transaction_id: str
+    amount: str
+    used_amount: str
+    available_amount: str
+    refunds: tuple[RefundLink, ...]
+
+
+@dataclass(frozen=True)
+class RefundTargetPage:
+    entries: tuple[RefundTarget, ...]
+    total: int
+    limit: int
+    offset: int
+
+
+class ReturnConflict(ValueError):
+    """A return decision changed since the client read it."""
 
 
 class TransferConflict(ValueError):

@@ -4,25 +4,32 @@ import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
 from datetime import date
+from typing import Literal
 
+from app.cache import description_key
+from app.import_rules import PLACEHOLDER_COUNTERPARTY_KEYS
+from app.insights import Cell, InsightPeriod, build_overview, rounded_share
 from app.ledger import LedgerStore
 from app.ledger_models import (
     AccountView,
     CategoryTotal,
     DashboardView,
     ImportStatus,
+    InsightMerchant,
+    InsightsView,
     LedgerNotFound,
     TransactionPage,
     TransactionSort,
     TransactionSource,
     TransactionTagView,
     TransactionView,
+    decimal_amount,
 )
 from app.taxonomy import ClassifierVersion, TaxonomySnapshot
 
-
-def decimal_amount(minor: int) -> str:
-    return f"{'-' if minor < 0 else ''}{abs(minor) // 100}.{abs(minor) % 100:02d}"
+# Signed amount after returns. Returns never exceed the magnitude, so this cannot cross zero.
+NET_MINOR = "(CASE WHEN amount_minor<0 THEN amount_minor+returned_minor ELSE amount_minor-returned_minor END)"
+FULLY_RETURNED = f"(returned_minor>0 AND {NET_MINOR}=0)"
 
 
 class MagnitudeSum:
@@ -299,7 +306,9 @@ class LedgerQueries:
         joins, valid = self._tag_query(db)
         return (
             f"""SELECT t.*,a.account_number,g.category_id,g.source AS tag_source,g.reviewed,g.revision,g.source_revision,
-            g.transaction_id AS tagged_id,c.name AS category_name,{valid} AS valid
+            g.transaction_id AS tagged_id,c.name AS category_name,{valid} AS valid,
+            (SELECT COALESCE(SUM(r.amount_minor),0) FROM transaction_returns r
+             WHERE r.owner_id=t.owner_id AND (r.transaction_id=t.id OR r.return_transaction_id=t.id)) AS returned_minor
             FROM transactions t {joins} WHERE t.deleted_at IS NULL AND {condition}""",
             (*self._tag_parameters(snapshot, classifier), snapshot.taxonomy_id, *params),
         )
@@ -326,13 +335,14 @@ class LedgerQueries:
         params: Sequence[str | int],
         limit: int,
         offset: int,
-        sort: TransactionSort = "date_desc",
+        sort: TransactionSort | Literal["magnitude_desc"] = "date_desc",
     ) -> TransactionPage:
         order = {
             "date_desc": "transaction_date DESC,id DESC",
             "date_asc": "transaction_date ASC NULLS LAST,id DESC",
-            "amount_desc": "amount_minor DESC,transaction_date DESC,id DESC",
-            "amount_asc": "amount_minor ASC,transaction_date DESC,id DESC",
+            "amount_desc": f"{NET_MINOR} DESC,transaction_date DESC,id DESC",
+            "amount_asc": f"{NET_MINOR} ASC,transaction_date DESC,id DESC",
+            "magnitude_desc": f"ABS({NET_MINOR}) DESC,transaction_date DESC,id DESC",
         }.get(sort)
         if order is None:
             raise ValueError("Invalid transaction sort.")
@@ -376,6 +386,13 @@ class LedgerQueries:
                     row["display_name"],
                     row["name_revision"],
                     row["source"],
+                    decimal_amount(row["returned_minor"]),
+                    decimal_amount(
+                        minor + row["returned_minor"]
+                        if minor < 0
+                        else minor - row["returned_minor"]
+                    ),
+                    row["returns_revision"],
                 )
             )
         return TransactionPage(tuple(entries), total, limit, offset)
@@ -396,6 +413,8 @@ class LedgerQueries:
         limit: int = 25,
         offset: int = 0,
         source: TransactionSource | None = None,
+        returned_only: bool = False,
+        counterparty: str | None = None,
     ) -> DashboardView:
         if not 1 <= limit <= 100 or not 0 <= offset <= 1_000_000:
             raise ValueError("Invalid pagination bounds.")
@@ -419,6 +438,10 @@ class LedgerQueries:
             if source is not None:
                 where.append("t.source=?")
                 params.append(source)
+            if counterparty is not None:
+                # The exact normalized name, matching the Insights merchant ranking.
+                where.append("t.counterparty_key=?")
+                params.append(description_key(counterparty))
             if date_from:
                 where.append("t.transaction_date>=?")
                 params.append(date_from.isoformat())
@@ -434,7 +457,16 @@ class LedgerQueries:
                 parameters = (*parameters, category_id)
             elif untagged:
                 query = f"SELECT * FROM ({query}) WHERE NOT COALESCE(valid,0)"
-            page = self._page(db, query, parameters, limit, offset, sort)
+            # Fully returned purchases are listed on their own; an incoming transaction that was
+            # entirely used as a return counts nothing and is listed with neither.
+            returned = f"SELECT * FROM ({query}) WHERE {FULLY_RETURNED} AND direction='expense'"
+            listed = f"SELECT * FROM ({query}) WHERE NOT {FULLY_RETURNED}"
+            returned_count = db.execute(
+                f"SELECT COUNT(*) FROM ({returned})", parameters
+            ).fetchone()[0]
+            page = self._page(
+                db, returned if returned_only else listed, parameters, limit, offset, sort
+            )
             # Window aggregates also support ordinary GROUP BY aggregation. This
             # registration accepts text results without the integer-only stub
             # for create_aggregate in the installed Python type definitions.
@@ -442,8 +474,8 @@ class LedgerQueries:
             groups = db.execute(
                 f"""SELECT CASE WHEN valid THEN category_id END AS effective_id,
                 CASE WHEN valid THEN category_name ELSE 'Untagged' END AS effective_name,
-                direction, sum_magnitudes(amount_minor) AS minor,COUNT(*) AS count
-                FROM ({query}) WHERE is_internal_transfer=0
+                direction, sum_magnitudes({NET_MINOR}) AS minor,COUNT(*) AS count
+                FROM ({listed}) WHERE is_internal_transfer=0
                 GROUP BY effective_id,effective_name,direction
                 ORDER BY effective_name,effective_id,direction""",
                 parameters,
@@ -465,4 +497,101 @@ class LedgerQueries:
                     )
                     for row in sorted(groups, key=lambda row: -int(row["minor"]))
                 ),
+                returned_count,
+            )
+
+    def insights(
+        self,
+        owner_id: str,
+        snapshot: TaxonomySnapshot,
+        classifier: ClassifierVersion,
+        *,
+        period: InsightPeriod,
+        month: str | None,
+        today: date,
+    ) -> InsightsView:
+        with closing(self.ledger.connect()) as db:
+            db.execute("BEGIN")
+            query, parameters = self._projected_query(
+                db, snapshot, classifier, "t.owner_id=?", [owner_id]
+            )
+            # The same rows the dashboard totals: no own-account transfers, nothing fully returned.
+            counted = f"""SELECT * FROM ({query})
+                WHERE NOT {FULLY_RETURNED} AND is_internal_transfer=0"""
+            db.create_window_function("sum_magnitudes", 1, MagnitudeSum)
+            cells = [
+                Cell(
+                    row["month"],
+                    row["direction"],
+                    row["effective_id"],
+                    row["effective_name"],
+                    int(row["minor"]),
+                )
+                for row in db.execute(
+                    f"""SELECT substr(transaction_date,1,7) AS month, direction,
+                    CASE WHEN valid THEN category_id END AS effective_id,
+                    CASE WHEN valid THEN category_name ELSE 'Untagged' END AS effective_name,
+                    sum_magnitudes({NET_MINOR}) AS minor
+                    FROM ({counted}) WHERE transaction_date IS NOT NULL
+                    GROUP BY month,direction,effective_id,effective_name""",
+                    parameters,
+                )
+            ]
+            bounds = db.execute(
+                f"""SELECT MIN(transaction_date) AS first, MAX(transaction_date) AS last,
+                COALESCE(SUM(transaction_date IS NULL),0) AS undated FROM ({counted})""",
+                parameters,
+            ).fetchone()
+            overview = build_overview(
+                cells,
+                date.fromisoformat(bounds["first"]) if bounds["first"] else None,
+                date.fromisoformat(bounds["last"]) if bounds["last"] else None,
+                period=period,
+                change_month=month,
+                today=today,
+            )
+            spent = f"""SELECT * FROM ({counted})
+                WHERE direction='expense' AND transaction_date BETWEEN ? AND ?"""
+            spent_parameters = (*parameters, overview.date_from or "", overview.date_to or "")
+            placeholders = ",".join("?" for _ in PLACEHOLDER_COUNTERPARTY_KEYS)
+            unnamed = f"(counterparty_key='' OR counterparty_key IN ({placeholders}))"
+            merchants = []
+            for row in db.execute(
+                f"""SELECT MAX(counterparty) AS name, sum_magnitudes({NET_MINOR}) AS minor,
+                COUNT(*) AS count FROM ({spent}) WHERE NOT {unnamed}
+                GROUP BY counterparty_key""",
+                (*spent_parameters, *PLACEHOLDER_COUNTERPARTY_KEYS),
+            ):
+                merchants.append((int(row["minor"]), row["name"], row["count"]))
+            merchants.sort(key=lambda item: (-item[0], item[1].casefold()))
+            unattributed = db.execute(
+                f"""SELECT sum_magnitudes({NET_MINOR}) AS minor, COUNT(*) AS count
+                FROM ({spent}) WHERE {unnamed}""",
+                (*spent_parameters, *PLACEHOLDER_COUNTERPARTY_KEYS),
+            ).fetchone()
+            largest = self._page(db, spent, spent_parameters, 5, 0, "magnitude_desc")
+            return InsightsView(
+                "EUR",
+                bounds["first"],
+                bounds["last"],
+                bounds["undated"],
+                overview.months,
+                overview.current,
+                overview.previous,
+                overview.categories,
+                overview.change,
+                overview.untagged,
+                overview.untagged_share,
+                tuple(
+                    InsightMerchant(
+                        name,
+                        decimal_amount(minor),
+                        count,
+                        decimal_amount(rounded_share(minor, count)),
+                    )
+                    for minor, name, count in merchants[:10]
+                ),
+                decimal_amount(int(unattributed["minor"] or 0)),
+                unattributed["count"],
+                largest.entries,
             )

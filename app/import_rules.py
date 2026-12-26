@@ -24,6 +24,8 @@ class PreparedTransaction:
     counterparty_key: str
     fingerprint: str
     occurrence_index: int
+    # Identity the same row had while a negative BREME was still stored as an expense.
+    previous_fingerprint: str | None = None
 
 
 @dataclass(frozen=True)

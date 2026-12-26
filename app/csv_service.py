@@ -52,6 +52,16 @@ def _find_column(fieldnames: Sequence[str], expected: str) -> str:
     return match
 
 
+def is_negative(value: str) -> bool:
+    """Whether an amount as written by the bank is below zero; ``-0,00`` is not."""
+    cleaned = value.strip().replace(" ", "").replace("\u00a0", "")
+    return cleaned.startswith("-") and any(digit in "123456789" for digit in cleaned)
+
+
+# The bank exports some incoming money as a negative BREME (debit) amount. Every parser here
+# reads such a row as income of the same size.
+
+
 def parse_transaction_context(raw: bytes) -> list[tuple[str, str, str]]:
     """Extract display context from a raw bank export or categorized CSV."""
     reader = csv.DictReader(io.StringIO(_decode(raw)), delimiter=";")
@@ -71,10 +81,14 @@ def parse_transaction_context(raw: bytes) -> list[tuple[str, str, str]]:
 
         tip = value("tip").casefold()
         transaction_type = {"dobro": "income", "breme": "expense"}.get(tip, "")
+        debit = value("znesek")
         if not transaction_type:
             incoming, outgoing = value("dobro"), value("breme")
+            debit = outgoing
             if bool(incoming) != bool(outgoing):
                 transaction_type = "income" if incoming else "expense"
+        if transaction_type == "expense" and is_negative(debit):
+            transaction_type = "income"
         observations.append(
             (
                 (row.get(namen) or "").strip(),
@@ -148,7 +162,8 @@ def parse_transactions(raw: bytes, *, default_currency: str = "EUR") -> list[Par
 
     Only EUR is supported initially. The account default applies only when the
     VALUTA column is absent; a present but empty currency is invalid. Direction
-    comes from DOBRO/BREME, and an explicit amount sign is preserved verbatim.
+    comes from DOBRO/BREME, except that a negative BREME is income with a positive
+    amount. ``original_amount`` always keeps the amount exactly as written.
     """
     if default_currency.strip().upper() != "EUR":
         raise CsvValidationError("Only EUR is supported as the account currency.")
@@ -210,6 +225,14 @@ def parse_transactions(raw: bytes, *, default_currency: str = "EUR") -> list[Par
             counterparty = value("udeleženec - naziv")
             if not counterparty.strip():
                 counterparty = value("recipient")
+            direction: Literal["income", "expense"] = "income" if incoming else "expense"
+            amount_minor = _eur_minor_units(incoming or outgoing, row_number)
+            if outgoing and amount_minor < 0:
+                direction, amount_minor = "income", -amount_minor
+                if amount_minor >= 2**63:
+                    raise CsvValidationError(
+                        f"Row {row_number}: amount exceeds the SQLite integer range."
+                    )
             transactions.append(
                 ParsedTransaction(
                     row_number=row_number,
@@ -220,8 +243,8 @@ def parse_transactions(raw: bytes, *, default_currency: str = "EUR") -> list[Par
                         if value("datum knjiženja").strip()
                         else None
                     ),
-                    direction="income" if incoming else "expense",
-                    amount_minor=_eur_minor_units(incoming or outgoing, row_number),
+                    direction=direction,
+                    amount_minor=amount_minor,
                     currency=currency,
                     namen=namen,
                     counterparty=counterparty if counterparty.strip() else None,
@@ -275,6 +298,8 @@ def parse_and_transform(raw: bytes) -> ParsedCsv:
 
         tip = "dobro" if incoming else "breme"
         amount = _validate_amount(incoming or outgoing, row_number)
+        if tip == "breme" and is_negative(amount):
+            tip, amount = "dobro", amount.replace("-", "", 1).strip()
         transformed = {
             field: (source_row.get(field) or "").strip()
             for field in original_fields

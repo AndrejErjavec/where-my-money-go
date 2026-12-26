@@ -113,7 +113,9 @@ export function parseUpload(value: unknown) {
       row_count: count(field(imported, "row_count")),
       inserted_count: count(field(imported, "inserted_count")),
       reused_count: count(field(imported, "reused_count")),
-      skipped_deleted_count: skippedDeleted(field(imported, "skipped_deleted_count")),
+      skipped_deleted_count: skippedDeleted(
+        field(imported, "skipped_deleted_count")
+      ),
       already_imported: flag(field(imported, "already_imported")),
       account_id: nullableText(field(imported, "account_id")),
       account_created: flag(field(imported, "account_created")),
@@ -142,6 +144,20 @@ export function parseHistory(value: unknown) {
         direction: choice(field(row, "direction"), ["income", "expense"]),
         amount: money(field(row, "amount")),
         currency: choice(field(row, "currency"), ["EUR"]),
+        // Added later; an older backend has no returns, so everything counts.
+        returned_amount:
+          field(row, "returned_amount") === undefined
+            ? "0.00"
+            : magnitude(field(row, "returned_amount")),
+        net_amount: money(
+          field(row, "net_amount") === undefined
+            ? field(row, "amount")
+            : field(row, "net_amount")
+        ),
+        returns_revision:
+          field(row, "returns_revision") === undefined
+            ? 0
+            : count(field(row, "returns_revision")),
         namen: text(field(row, "namen")),
         display_name:
           field(row, "display_name") === undefined
@@ -196,6 +212,10 @@ export function parseDashboard(value: unknown) {
     income: magnitude(field(value, "income")),
     expenses: magnitude(field(value, "expenses")),
     currency: choice(field(value, "currency"), ["EUR"]),
+    returned_count:
+      field(value, "returned_count") === undefined
+        ? 0
+        : count(field(value, "returned_count")),
     categories: list(field(value, "categories"), (item) => ({
       category_id: nullableText(field(item, "category_id")),
       category_name: text(field(item, "category_name")),
@@ -221,6 +241,10 @@ export interface DashboardOptions {
   sort?: TransactionSort
   limit?: number
   offset?: number
+  /** List fully returned purchases instead of the ones that still count. */
+  returned_only?: boolean
+  /** Exact merchant name, ignoring case and extra spaces. */
+  counterparty?: string
 }
 export function ledgerDashboard(options: DashboardOptions = {}) {
   const query = new URLSearchParams()
@@ -297,6 +321,102 @@ export interface HistoryOptions {
   offset?: number
 }
 
+function percent(value: unknown): string | null {
+  if (value === null) return null
+  const rate = text(value)
+  if (!/^-?\d+\.\d$/.test(rate)) throw new Error("Invalid insights percentage.")
+  return rate
+}
+function month(value: unknown): string {
+  const name = text(value)
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(name)) {
+    throw new Error("Invalid insights month.")
+  }
+  return name
+}
+function parseInsightSummary(value: unknown) {
+  if (value === null) return null
+  return {
+    months: count(field(value, "months")),
+    average_expenses: magnitude(field(value, "average_expenses")),
+    net: money(field(value, "net")),
+    savings_rate: percent(field(value, "savings_rate")),
+  }
+}
+function parseInsightChange(value: unknown) {
+  if (value === null) return null
+  return {
+    month: month(field(value, "month")),
+    partial: flag(field(value, "partial")),
+    baseline_months: list(field(value, "baseline_months"), month),
+    options: list(field(value, "options"), month),
+    current: magnitude(field(value, "current")),
+    average: magnitude(field(value, "average")),
+    difference: money(field(value, "difference")),
+    categories: list(field(value, "categories"), (item) => ({
+      category_id: nullableText(field(item, "category_id")),
+      category_name: text(field(item, "category_name")),
+      current: magnitude(field(item, "current")),
+      average: magnitude(field(item, "average")),
+      difference: money(field(item, "difference")),
+    })),
+  }
+}
+export function parseInsights(value: unknown) {
+  const months = list(field(value, "months"), (item) => ({
+    month: month(field(item, "month")),
+    income: magnitude(field(item, "income")),
+    expenses: magnitude(field(item, "expenses")),
+    net: money(field(item, "net")),
+    partial: flag(field(item, "partial")),
+    has_data: flag(field(item, "has_data")),
+  }))
+  return {
+    currency: choice(field(value, "currency"), ["EUR"]),
+    data_from: nullableText(field(value, "data_from")),
+    data_to: nullableText(field(value, "data_to")),
+    undated_count: count(field(value, "undated_count")),
+    months,
+    current: parseInsightSummary(field(value, "current")),
+    previous: parseInsightSummary(field(value, "previous")),
+    categories: list(field(value, "categories"), (item) => {
+      const amounts = list(field(item, "amounts"), magnitude)
+      if (amounts.length !== months.length) {
+        throw new Error("Invalid insights category months.")
+      }
+      return {
+        category_id: nullableText(field(item, "category_id")),
+        category_name: text(field(item, "category_name")),
+        total: magnitude(field(item, "total")),
+        amounts,
+      }
+    }),
+    change: parseInsightChange(field(value, "change")),
+    untagged: magnitude(field(value, "untagged")),
+    untagged_share: percent(field(value, "untagged_share")),
+    merchants: list(field(value, "merchants"), (item) => ({
+      name: text(field(item, "name")),
+      amount: magnitude(field(item, "amount")),
+      count: count(field(item, "count")),
+      average: magnitude(field(item, "average")),
+    })),
+    unattributed_amount: magnitude(field(value, "unattributed_amount")),
+    unattributed_count: count(field(value, "unattributed_count")),
+    largest: parseHistory({
+      total: 0,
+      limit: 0,
+      offset: 0,
+      entries: field(value, "largest"),
+    }).entries,
+  }
+}
+export type LedgerInsights = ReturnType<typeof parseInsights>
+export type InsightPeriod = "3" | "6" | "12" | "all"
+export function ledgerInsights(period: InsightPeriod, month?: string) {
+  const query = new URLSearchParams({ period })
+  if (month) query.set("month", month)
+  return request(`/insights?${query}`, parseInsights)
+}
 async function request<T>(
   path: string,
   parse: (value: unknown) => T,
@@ -751,4 +871,131 @@ export function runLedgerRetag(version: string, scope: RetagScope) {
       max_batches: 4,
     }),
   })
+}
+
+function parseReturnSource(value: unknown) {
+  return {
+    transaction_id: text(field(value, "transaction_id")),
+    transaction_date: nullableText(field(value, "transaction_date")),
+    namen: text(field(value, "namen")),
+    display_name: nullableText(field(value, "display_name")),
+    counterparty: nullableText(field(value, "counterparty")),
+    amount: money(field(value, "amount")),
+    available: magnitude(field(value, "available")),
+  }
+}
+export function parseReturns(value: unknown) {
+  return {
+    transaction_id: text(field(value, "transaction_id")),
+    amount: money(field(value, "amount")),
+    returned_amount: magnitude(field(value, "returned_amount")),
+    remaining_amount: magnitude(field(value, "remaining_amount")),
+    returns_revision: count(field(value, "returns_revision")),
+    returns: list(field(value, "returns"), (item) => {
+      const source = field(item, "source")
+      return {
+        id: text(field(item, "id")),
+        amount: magnitude(field(item, "amount")),
+        source: source === null ? null : parseReturnSource(source),
+      }
+    }),
+  }
+}
+export type LedgerReturns = ReturnType<typeof parseReturns>
+export type ReturnSource = ReturnType<typeof parseReturnSource>
+const returnsPath = (id: string) =>
+  `/transactions/${encodeURIComponent(id)}/returns`
+export function ledgerReturns(id: string) {
+  return request(returnsPath(id), parseReturns)
+}
+export function ledgerReturnCandidates(
+  id: string,
+  options: { search?: string; limit?: number; offset?: number } = {}
+) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined) query.set(key, String(value))
+  }
+  return request(
+    `/transactions/${encodeURIComponent(id)}/return-candidates?${query}`,
+    (value) => ({
+      total: count(field(value, "total")),
+      limit: count(field(value, "limit")),
+      offset: count(field(value, "offset")),
+      entries: list(field(value, "entries"), parseReturnSource),
+    })
+  )
+}
+export function addLedgerReturn(
+  id: string,
+  entry: {
+    amount: string
+    return_transaction_id: string | null
+    expected_revision: number
+  }
+) {
+  return request(returnsPath(id), parseReturns, jsonPost(entry))
+}
+export function removeLedgerReturn(
+  id: string,
+  returnId: string,
+  revision: number
+) {
+  return request(
+    `${returnsPath(id)}/${encodeURIComponent(returnId)}?expected_revision=${revision}`,
+    parseReturns,
+    { method: "DELETE" }
+  )
+}
+
+function parseRefundTarget(value: unknown) {
+  return {
+    transaction_id: text(field(value, "transaction_id")),
+    transaction_date: nullableText(field(value, "transaction_date")),
+    namen: text(field(value, "namen")),
+    display_name: nullableText(field(value, "display_name")),
+    counterparty: nullableText(field(value, "counterparty")),
+    amount: money(field(value, "amount")),
+    remaining: magnitude(field(value, "remaining")),
+    returns_revision: count(field(value, "returns_revision")),
+  }
+}
+function parseRefunds(value: unknown) {
+  return {
+    transaction_id: text(field(value, "transaction_id")),
+    amount: money(field(value, "amount")),
+    used_amount: magnitude(field(value, "used_amount")),
+    available_amount: magnitude(field(value, "available_amount")),
+    refunds: list(field(value, "refunds"), (item) => ({
+      id: text(field(item, "id")),
+      amount: magnitude(field(item, "amount")),
+      purchase: parseRefundTarget(field(item, "purchase")),
+    })),
+  }
+}
+export type LedgerRefunds = ReturnType<typeof parseRefunds>
+export type RefundTarget = ReturnType<typeof parseRefundTarget>
+export function ledgerRefunds(id: string) {
+  return request(
+    `/transactions/${encodeURIComponent(id)}/refunds`,
+    parseRefunds
+  )
+}
+export function ledgerRefundTargets(
+  id: string,
+  options: { search?: string; limit?: number; offset?: number } = {}
+) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined) query.set(key, String(value))
+  }
+  return request(
+    `/transactions/${encodeURIComponent(id)}/refund-targets?${query}`,
+    (value) => ({
+      total: count(field(value, "total")),
+      limit: count(field(value, "limit")),
+      offset: count(field(value, "offset")),
+      entries: list(field(value, "entries"), parseRefundTarget),
+    })
+  )
 }

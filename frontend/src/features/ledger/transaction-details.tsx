@@ -5,10 +5,11 @@ import { Menu } from "@base-ui/react/menu"
 import { DotsThreeIcon } from "@phosphor-icons/react"
 import { formatDate } from "@/lib/format-date"
 import { SourceBadge } from "./source-badge"
+import { ReturnNote } from "./return-note"
 
 export interface TransactionAction {
   entry: LedgerTransaction
-  kind: "rename" | "category" | "delete"
+  kind: "rename" | "category" | "returns" | "delete"
   trigger: HTMLButtonElement | null
 }
 
@@ -40,6 +41,7 @@ export function TransactionDetails({
         · {entry.direction === "income" ? "Income" : "Expense"} · {entry.amount}{" "}
         {entry.currency}
       </span>
+      <ReturnNote entry={entry} />
       {entry.is_internal_transfer && (
         <span className="block text-[11px] leading-snug font-normal text-muted-foreground">
           Internal transfer
@@ -96,6 +98,21 @@ export function TransactionActions({
             >
               Reassign category
             </Menu.Item>
+            {(!entry.is_internal_transfer ||
+              entry.returned_amount !== "0.00") && (
+              <Menu.Item
+                className="cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted"
+                onClick={() =>
+                  onAction({
+                    entry,
+                    kind: "returns",
+                    trigger: trigger.current,
+                  })
+                }
+              >
+                {entry.direction === "expense" ? "Returns" : "Refund for…"}
+              </Menu.Item>
+            )}
             <Menu.Item
               className="cursor-default rounded-md px-3 py-2 text-destructive outline-none data-highlighted:bg-muted"
               onClick={() =>

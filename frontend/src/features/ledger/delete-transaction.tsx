@@ -67,6 +67,10 @@ export function DeleteTransaction({
           <p className="text-sm text-muted-foreground">
             This permanently deletes the transaction and its review history. A
             category you chose stays saved for matching transactions.
+            {entry.returned_amount !== "0.00" &&
+              (entry.direction === "expense"
+                ? " Its recorded returns are removed, so linked incoming money counts as income again."
+                : " The purchases it was a return for will count in full again.")}
             {entry.source === "imported" &&
               " Importing an overlapping CSV will not add it back."}{" "}
             This cannot be undone.

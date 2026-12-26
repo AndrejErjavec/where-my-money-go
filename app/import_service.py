@@ -8,7 +8,12 @@ from datetime import date
 from typing import TYPE_CHECKING
 
 from app.cache import description_key
-from app.csv_service import CsvValidationError, ParsedTransaction, parse_transactions
+from app.csv_service import (
+    CsvValidationError,
+    ParsedTransaction,
+    is_negative,
+    parse_transactions,
+)
 from app.import_rules import MAX_UPLOAD_BYTES, ImportResult, PreparedTransaction
 
 if TYPE_CHECKING:
@@ -52,9 +57,28 @@ def prepare_transactions(transactions: Sequence[ParsedTransaction]) -> list[Prep
             counterparty_key,
         )
         occurrences[fingerprint] += 1
+        previous_fingerprint = None
+        if (
+            transaction.direction == "income"
+            and transaction.amount_minor > 0
+            and is_negative(transaction.original_amount)
+        ):
+            previous_fingerprint = transaction_fingerprint(
+                transaction.transaction_date,
+                "expense",
+                -transaction.amount_minor,
+                transaction.currency,
+                namen_key,
+                counterparty_key,
+            )
         prepared.append(
             PreparedTransaction(
-                transaction, namen_key, counterparty_key, fingerprint, occurrences[fingerprint]
+                transaction,
+                namen_key,
+                counterparty_key,
+                fingerprint,
+                occurrences[fingerprint],
+                previous_fingerprint,
             )
         )
     return prepared

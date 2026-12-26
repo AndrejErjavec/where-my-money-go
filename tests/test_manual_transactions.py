@@ -179,6 +179,7 @@ class ManualTransactionTests(unittest.TestCase):
             row = dict(db.execute("SELECT * FROM transactions").fetchone())
             self.assertEqual(row.pop("source"), "imported")
             self.assertIsNone(row.pop("deleted_at"))
+            self.assertEqual(row.pop("returns_revision"), 0)
             self.assertEqual(row, before)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
             with self.assertRaises(sqlite3.IntegrityError):

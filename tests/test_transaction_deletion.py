@@ -205,12 +205,17 @@ class TransactionDeletionTests(unittest.TestCase):
         old = TagStore(old_path)
         LedgerService(old, self.provider).upload((HEADER + SHOP).encode(), classify=False)
         with closing(old.ledger.connect()) as db, db:
+            db.execute("DROP TABLE transaction_returns")
+            db.execute("ALTER TABLE transactions DROP COLUMN returns_revision")
             db.execute("DROP TABLE deleted_transactions")
-            db.execute("DELETE FROM schema_migrations WHERE component='ledger' AND version=6")
+            db.execute("DELETE FROM schema_migrations WHERE component='ledger' AND version>=6")
             before = [tuple(r) for r in db.execute("SELECT * FROM transactions")]
         upgraded = TagStore(old_path)
         with closing(upgraded.ledger.connect()) as db:
-            self.assertEqual([tuple(r) for r in db.execute("SELECT * FROM transactions")], before)
+            # The later returns column is added after the ones compared here, with its default.
+            rows = [tuple(r) for r in db.execute("SELECT * FROM transactions")]
+            self.assertEqual([r[:-1] for r in rows], before)
+            self.assertEqual([r[-1] for r in rows], [0] * len(before))
             self.assertEqual(
                 db.execute("SELECT COUNT(*) FROM deleted_transactions").fetchone()[0], 0
             )

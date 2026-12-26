@@ -8,7 +8,12 @@ import {
 
 export type DashboardScope = Pick<
   DashboardOptions,
-  "date_from" | "date_to" | "category_id" | "untagged" | "direction"
+  | "date_from"
+  | "date_to"
+  | "category_id"
+  | "untagged"
+  | "direction"
+  | "counterparty"
 >
 
 export function useDashboardQuery(

@@ -198,15 +198,26 @@ class StructuredTransactionTests(unittest.TestCase):
             ("1 234,56", 123456),
             ("1\u00a0234,56", 123456),
             ("+12,34", 1234),
-            ("-12,34", -1234),
             ("92233720368547758,07", 2**63 - 1),
-            ("-92233720368547758,08", -(2**63)),
         ]:
             with self.subTest(amount=text), localcontext() as context:
                 context.prec = 2
                 transaction = self.parse_row(f"01.01.2026;;{text};SHOP;EUR;")[0]
                 self.assertEqual(transaction.amount_minor, minor)
                 self.assertEqual(transaction.direction, "expense")
+
+    def test_signed_amounts_keep_exact_magnitude_in_either_column(self):
+        for row, direction, minor in [
+            (";-12,34", "income", 1234),
+            (";-92233720368547758,07", "income", 2**63 - 1),
+            ("-12,34;", "income", -1234),
+            ("-92233720368547758,08;", "income", -(2**63)),
+        ]:
+            with self.subTest(amount=row):
+                transaction = self.parse_row(f"01.01.2026;{row};SHOP;EUR;")[0]
+                self.assertEqual(
+                    (transaction.direction, transaction.amount_minor), (direction, minor)
+                )
 
     def test_rejects_unsupported_precision_invalid_amounts_and_overflow(self):
         for text in (
@@ -219,7 +230,7 @@ class StructuredTransactionTests(unittest.TestCase):
             "1.2.3",
             "1,2,3",
             "92233720368547758,08",
-            "-92233720368547758,09",
+            "-92233720368547758,08",
             "9" * 100,
         ):
             with self.subTest(amount=text), self.assertRaises(CsvValidationError):

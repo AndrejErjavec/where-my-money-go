@@ -14,12 +14,19 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from app.category_colors import COLOR_PATTERN
 from app.classification_service import ClassificationResult, ProviderResponse
 from app.import_rules import MAX_UPLOAD_BYTES, ImportResult
+from app.insights import InsightPeriod
 from app.ledger import DEFAULT_ACCOUNT_ID, LOCAL_OWNER_ID
 from app.ledger_models import (
     AccountView,
     DashboardView,
+    InsightsView,
     LedgerNotFound,
     ManualTransactionConflict,
+    RefundsView,
+    RefundTargetPage,
+    ReturnCandidatePage,
+    ReturnConflict,
+    ReturnsView,
     ReviewSort,
     TransactionNameChange,
     TransactionNameConflict,
@@ -165,6 +172,7 @@ def translate_errors() -> Iterator[None]:
         TransferConflict,
         TransactionNameConflict,
         ManualTransactionConflict,
+        ReturnConflict,
     ) as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
@@ -365,6 +373,8 @@ def dashboard(
     untagged: bool = False,
     sort: TransactionSort = "date_desc",
     source: TransactionSource | None = None,
+    returned_only: bool = False,
+    counterparty: Annotated[str | None, Query(min_length=1, max_length=500)] = None,
 ) -> DashboardView:
     with translate_errors():
         return service.dashboard(
@@ -379,7 +389,83 @@ def dashboard(
             limit=limit,
             offset=offset,
             source=source,
+            returned_only=returned_only,
+            counterparty=counterparty,
         )
+
+
+@router.get("/insights")
+def insights(
+    service: Service,
+    period: InsightPeriod = "12",
+    month: Annotated[str | None, Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")] = None,
+    taxonomy_id: str | None = None,
+) -> InsightsView:
+    with translate_errors():
+        return service.insights(period=period, month=month, taxonomy_id=taxonomy_id)
+
+
+class ReturnRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount: Annotated[str, Field(strict=True, max_length=16)]
+    return_transaction_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    expected_revision: Annotated[int, Field(strict=True, ge=0, lt=9_007_199_254_740_991)]
+
+
+@router.get("/transactions/{transaction_id}/returns")
+def transaction_returns(transaction_id: str, service: Service) -> ReturnsView:
+    with translate_errors():
+        return service.returns(transaction_id)
+
+
+@router.get("/transactions/{transaction_id}/return-candidates")
+def return_candidates(
+    transaction_id: str,
+    service: Service,
+    search: Annotated[str, Query(max_length=200)] = "",
+    limit: Annotated[int, Query(ge=1, le=100)] = 10,
+    offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+) -> ReturnCandidatePage:
+    with translate_errors():
+        return service.return_candidates(transaction_id, search=search, limit=limit, offset=offset)
+
+
+# The incoming side of the same records; saving goes through the purchase's returns routes.
+@router.get("/transactions/{transaction_id}/refunds")
+def transaction_refunds(transaction_id: str, service: Service) -> RefundsView:
+    with translate_errors():
+        return service.refunds(transaction_id)
+
+
+@router.get("/transactions/{transaction_id}/refund-targets")
+def refund_targets(
+    transaction_id: str,
+    service: Service,
+    search: Annotated[str, Query(max_length=200)] = "",
+    limit: Annotated[int, Query(ge=1, le=100)] = 10,
+    offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+) -> RefundTargetPage:
+    with translate_errors():
+        return service.refund_targets(transaction_id, search=search, limit=limit, offset=offset)
+
+
+@router.post("/transactions/{transaction_id}/returns", status_code=201)
+def add_return(transaction_id: str, body: ReturnRequest, service: Service) -> ReturnsView:
+    with translate_errors():
+        return service.add_return(
+            transaction_id, body.amount, body.return_transaction_id, body.expected_revision
+        )
+
+
+@router.delete("/transactions/{transaction_id}/returns/{return_id}")
+def remove_return(
+    transaction_id: str,
+    return_id: str,
+    service: Service,
+    expected_revision: Annotated[int, Query(ge=0, lt=9_007_199_254_740_991)],
+) -> ReturnsView:
+    with translate_errors():
+        return service.remove_return(transaction_id, return_id, expected_revision)
 
 
 @router.get("/transactions/{transaction_id}/category-context")

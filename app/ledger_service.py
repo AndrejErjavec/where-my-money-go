@@ -17,11 +17,17 @@ from app.classification_service import (
 )
 from app.import_rules import ImportResult
 from app.import_service import import_csv
+from app.insights import InsightPeriod
 from app.ledger import DEFAULT_ACCOUNT_ID, LOCAL_OWNER_ID
 from app.ledger_models import (
     DashboardView,
     ImportStatus,
+    InsightsView,
     LedgerNotFound,
+    RefundsView,
+    RefundTargetPage,
+    ReturnCandidatePage,
+    ReturnsView,
     ReviewSort,
     ReviewTaggingScope,
     TransactionNameChange,
@@ -53,6 +59,7 @@ from app.taxonomy_editor import (
 )
 from app.transaction_deletion import delete_transaction
 from app.transaction_names import TransactionNames
+from app.transaction_returns import ReturnStore
 from app.transfer_store import TransferStore
 
 
@@ -285,6 +292,8 @@ class LedgerService:
         limit: int = 25,
         offset: int = 0,
         source: TransactionSource | None = None,
+        returned_only: bool = False,
+        counterparty: str | None = None,
     ) -> DashboardView:
         return self.queries.dashboard(
             LOCAL_OWNER_ID,
@@ -300,6 +309,58 @@ class LedgerService:
             limit=limit,
             offset=offset,
             source=source,
+            returned_only=returned_only,
+            counterparty=counterparty,
+        )
+
+    def insights(
+        self, *, period: InsightPeriod, month: str | None, taxonomy_id: str | None = None
+    ) -> InsightsView:
+        return self.queries.insights(
+            LOCAL_OWNER_ID,
+            self.taxonomy(taxonomy_id),
+            self.classifier,
+            period=period,
+            month=month,
+            today=date.today(),
+        )
+
+    def returns(self, transaction_id: str) -> ReturnsView:
+        return ReturnStore(self.store.ledger).view(LOCAL_OWNER_ID, transaction_id)
+
+    def return_candidates(
+        self, transaction_id: str, *, search: str, limit: int, offset: int
+    ) -> ReturnCandidatePage:
+        return ReturnStore(self.store.ledger).candidates(
+            LOCAL_OWNER_ID, transaction_id, search=search, limit=limit, offset=offset
+        )
+
+    def refunds(self, transaction_id: str) -> RefundsView:
+        return ReturnStore(self.store.ledger).refunds(LOCAL_OWNER_ID, transaction_id)
+
+    def refund_targets(
+        self, transaction_id: str, *, search: str, limit: int, offset: int
+    ) -> RefundTargetPage:
+        return ReturnStore(self.store.ledger).refund_targets(
+            LOCAL_OWNER_ID, transaction_id, search=search, limit=limit, offset=offset
+        )
+
+    def add_return(
+        self,
+        transaction_id: str,
+        amount: str,
+        return_transaction_id: str | None,
+        expected_revision: int,
+    ) -> ReturnsView:
+        return ReturnStore(self.store.ledger).add(
+            LOCAL_OWNER_ID, transaction_id, amount, return_transaction_id, expected_revision
+        )
+
+    def remove_return(
+        self, transaction_id: str, return_id: str, expected_revision: int
+    ) -> ReturnsView:
+        return ReturnStore(self.store.ledger).remove(
+            LOCAL_OWNER_ID, transaction_id, return_id, expected_revision
         )
 
     def set_transfer(

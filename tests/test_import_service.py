@@ -247,7 +247,7 @@ class ImportTests(unittest.TestCase):
             SHOP.replace("SHOP", "SHOP REST"),
             SHOP.replace("Merchant", "Other"),
             SHOP.replace("Merchant", ""),
-            SHOP.replace("0,29", "-0,29"),
+            SHOP.replace(";;0,29", ";-0,29;"),
         ):
             with self.subTest(row=row):
                 self.assertEqual(self.ingest(row).inserted_count, 1)

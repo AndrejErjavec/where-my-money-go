@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import {
   SquaresFourIcon,
+  ChartBarIcon,
   UploadSimpleIcon,
   ListChecksIcon,
   ClockIcon,
@@ -32,11 +33,14 @@ import { useTheme } from "@/components/theme-provider"
 import { ReviewPanel, type ReviewScope } from "@/components/review-panel"
 import { LedgerPanel } from "@/features/ledger/ledger-panel"
 import { DashboardPanel } from "@/features/dashboard/dashboard"
+import { InsightsPanel } from "@/features/insights/insights"
 import { RenameTransaction } from "@/features/ledger/rename-transaction"
 import type { TransactionAction } from "@/features/ledger/transaction-details"
 import { ReassignCategory } from "@/features/ledger/reassign-category"
 import { AddTransaction } from "@/features/ledger/add-transaction"
 import { DeleteTransaction } from "@/features/ledger/delete-transaction"
+import { ManageReturns } from "@/features/ledger/manage-returns"
+import { MarkRefund } from "@/features/ledger/mark-refund"
 import { CategoriesPage } from "@/features/categories/categories-page"
 import { CategoryColorsProvider } from "@/features/categories/category-colors"
 
@@ -52,6 +56,14 @@ const views = [
     color: "#b7a8ff",
     subtitle:
       "Income and expenses from saved transactions. Own-account transfers stay out of totals.",
+  },
+  {
+    id: "insights",
+    label: "Insights",
+    icon: ChartBarIcon,
+    color: "#c5e79a",
+    subtitle:
+      "How your money changes over time. Own-account transfers stay out of totals.",
   },
   {
     id: "import",
@@ -141,6 +153,7 @@ function Dashboard() {
       untagged: params.get("untagged") === "true",
       date_from: params.get("date_from") || undefined,
       date_to: params.get("date_to") || undefined,
+      counterparty: params.get("counterparty") || undefined,
     }
   }, [params])
   const [refreshToken, setRefreshToken] = useState(0)
@@ -148,6 +161,22 @@ function Dashboard() {
   const [transactionAction, setTransactionAction] =
     useState<TransactionAction | null>(null)
   const refresh = () => setRefreshToken((value) => value + 1)
+  const origin = params.get("from") === "insights" ? "insights" : "dashboard"
+  function openTransactions(
+    scope: DashboardScope,
+    name: string,
+    from: "dashboard" | "insights"
+  ) {
+    const query = new URLSearchParams({
+      page: "transactions",
+      category_name: name,
+      from,
+    })
+    for (const [key, value] of Object.entries(scope)) {
+      if (value !== undefined && value !== false) query.set(key, String(value))
+    }
+    navigate(query)
+  }
   return (
     <>
       <Sidebar aria-label="Dashboard sidebar">
@@ -308,16 +337,22 @@ function Dashboard() {
                       setReviewScope(null)
                       setView("review")
                     }}
-                    onCategory={(scope, name) => {
-                      const query = new URLSearchParams({
-                        page: "transactions",
-                        category_name: name,
-                      })
-                      for (const [key, value] of Object.entries(scope)) {
-                        if (value !== undefined && value !== false)
-                          query.set(key, String(value))
-                      }
-                      navigate(query)
+                    onCategory={(scope, name) =>
+                      openTransactions(scope, name, "dashboard")
+                    }
+                  />
+                )}
+                {item.id === "insights" && (
+                  <InsightsPanel
+                    refreshToken={refreshToken}
+                    active={view === "insights"}
+                    onAction={setTransactionAction}
+                    onOpen={(scope, name) =>
+                      openTransactions(scope, name, "insights")
+                    }
+                    onReview={() => {
+                      setReviewScope(null)
+                      setView("review")
                     }}
                   />
                 )}
@@ -359,8 +394,8 @@ function Dashboard() {
                     : "Transactions"}
                 : {params.get("category_name") ?? "Selected category"}
               </h2>
-              <Button variant="outline" onClick={() => setView("dashboard")}>
-                Back to dashboard
+              <Button variant="outline" onClick={() => setView(origin)}>
+                Back to {origin}
               </Button>
               {view === "transactions" && (
                 <TransactionList
@@ -388,6 +423,26 @@ function Dashboard() {
           onChanged={refresh}
         />
       )}
+      {transactionAction?.kind === "returns" &&
+        transactionAction.entry.direction === "income" && (
+          <MarkRefund
+            key={transactionAction.entry.id}
+            entry={transactionAction.entry}
+            returnFocus={transactionAction.trigger}
+            onClose={() => setTransactionAction(null)}
+            onChanged={refresh}
+          />
+        )}
+      {transactionAction?.kind === "returns" &&
+        transactionAction.entry.direction === "expense" && (
+          <ManageReturns
+            key={transactionAction.entry.id}
+            entry={transactionAction.entry}
+            returnFocus={transactionAction.trigger}
+            onClose={() => setTransactionAction(null)}
+            onChanged={refresh}
+          />
+        )}
       {transactionAction?.kind === "delete" && (
         <DeleteTransaction
           key={transactionAction.entry.id}

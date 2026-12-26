@@ -13,8 +13,8 @@ def delete_transaction(ledger: LedgerStore, owner_id: str, transaction_id: str) 
     """Permanently remove a transaction and everything stored about it, atomically.
 
     Reusable category memory (confirmed rules, legacy mappings, the AI suggestion cache) is keyed by
-    description or context rather than by transaction, so it is deliberately left alone. Review and
-    transfer history of this transaction is removed with it: an Undo of a batch that also touched
+    description or context rather than by transaction, so it is deliberately left alone. Returns that
+    involve it are removed too. Review and transfer history of this transaction is removed with it: an Undo of a batch that also touched
     other transactions then simply skips this one, and a newer decision elsewhere still blocks Undo.
 
     An imported transaction leaves a data-free tombstone (its import fingerprint only), so a later
@@ -30,6 +30,18 @@ def delete_transaction(ledger: LedgerStore, owner_id: str, transaction_id: str) 
         if row is None:
             raise LedgerNotFound("Transaction not found.")
         key = (owner_id, transaction_id)
+        # Returns that used this transaction disappear with it, so those purchases count more again.
+        db.execute(
+            """UPDATE transactions SET returns_revision=returns_revision+1 WHERE owner_id=? AND id IN
+            (SELECT transaction_id FROM transaction_returns
+             WHERE owner_id=? AND return_transaction_id=?)""",
+            (owner_id, *key),
+        )
+        db.execute(
+            """DELETE FROM transaction_returns
+            WHERE owner_id=? AND (transaction_id=? OR return_transaction_id=?)""",
+            (*key, transaction_id),
+        )
         # Children first: foreign keys are enforced and none of them cascade. Review changes point
         # at transfer changes, and an Undo transfer change points at the change it reverses.
         db.execute("DELETE FROM ledger_review_changes WHERE owner_id=? AND transaction_id=?", key)

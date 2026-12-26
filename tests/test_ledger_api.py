@@ -345,7 +345,7 @@ class LedgerApiTests(unittest.TestCase):
         self.assertEqual(self.provider.calls, [])
 
     def test_review_group_and_member_sorting_preserves_full_group_scope(self):
-        extra = SHOP.replace("22.04.2026", "25.04.2026").replace("0,29", "-0,30")
+        extra = SHOP.replace("22.04.2026", "25.04.2026").replace("0,29", "0,30")
         self.upload(SHOP + CAFE + INCOME + extra, classify="false")
         url = "/api/ledger/review/groups"
         baseline = self.client.get(url).json()["entries"]
@@ -362,7 +362,7 @@ class LedgerApiTests(unittest.TestCase):
             self.assertEqual({group["id"]: group["revision"] for group in result}, revisions)
         members_url = f"{url}/{shop['id']}/transactions"
         members = self.client.get(members_url, params={"sort": "amount_asc", "limit": 1}).json()
-        self.assertEqual((members["total"], members["entries"][0]["amount"]), (2, "-0.30"))
+        self.assertEqual((members["total"], members["entries"][0]["amount"]), (2, "0.29"))
         transaction = members["entries"][0]
         self.client.put(
             f"/api/ledger/transactions/{transaction['id']}/name",
@@ -600,11 +600,15 @@ class LedgerApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 422)
 
-    def test_history_preserves_explicit_negative_csv_sign_without_changing_direction(self):
-        response = self.upload(SHOP.replace("0,29", "-0,29"), classify="false")
+    def test_history_shows_negative_debit_as_income_and_keeps_a_negative_credit(self):
+        rows = SHOP.replace("0,29", "-0,29") + CAFE.replace(";;2,50", ";-2,50;")
+        response = self.upload(rows, classify="false")
         self.assertEqual(response.status_code, 201, response.text)
-        entry = self.client.get("/api/ledger/transactions").json()["entries"][0]
-        self.assertEqual((entry["amount"], entry["direction"]), ("-0.29", "expense"))
+        entries = self.client.get("/api/ledger/transactions").json()["entries"]
+        self.assertEqual(
+            {e["namen"]: (e["amount"], e["direction"]) for e in entries},
+            {"SHOP": ("0.29", "income"), "CAFE": ("-2.50", "income")},
+        )
 
     def test_blank_optional_model_configuration_uses_default_before_any_provider_call(self):
         with patch.dict("os.environ", {"OPENAI_MODEL": ""}):
@@ -748,13 +752,13 @@ class LedgerApiTests(unittest.TestCase):
         self.assertEqual(len(self.provider.calls), 1)
 
     def test_dashboard_exact_totals_can_exceed_sqlite_integer_range_and_preserve_signs(self):
-        rows = SHOP.replace("0,29", "-92233720368547758,08") * 2
+        rows = SHOP.replace(";;0,29", ";-92233720368547758,08;") * 2
         self.assertEqual(self.upload(rows, classify="false").status_code, 201)
         result = self.client.get("/api/ledger/dashboard?limit=1").json()
-        self.assertEqual(result["expenses"], "184467440737095516.16")
-        self.assertEqual(result["categories"][0]["amount"], result["expenses"])
+        self.assertEqual(result["income"], "184467440737095516.16")
+        self.assertEqual(result["categories"][0]["amount"], result["income"])
         self.assertEqual(result["transactions"]["entries"][0]["amount"], "-92233720368547758.08")
-        self.assertEqual(result["transactions"]["entries"][0]["direction"], "expense")
+        self.assertEqual(result["transactions"]["entries"][0]["direction"], "income")
         self.assertEqual(self.provider.calls, [])
 
     def test_dashboard_excludes_foreign_and_undated_records_from_date_ranges(self):
@@ -825,7 +829,7 @@ class LedgerApiTests(unittest.TestCase):
             + SHOP.replace("SHOP", "TIED SHOP")
             + CAFE.replace("CAFE", "LARGE A").replace("2,50", "90071992547409,91")
             + CAFE.replace("CAFE", "LARGE B").replace("2,50", "90071992547409,92")
-            + SHOP.replace("SHOP", "NEGATIVE").replace("0,29", "-92233720368547758,08")
+            + SHOP.replace("SHOP", "NEGATIVE").replace(";;0,29", ";-92233720368547758,08;")
         )
         self.assertEqual(self.upload(rows, classify="false").status_code, 201)
         original = self.client.get("/api/ledger/transactions").json()["entries"]

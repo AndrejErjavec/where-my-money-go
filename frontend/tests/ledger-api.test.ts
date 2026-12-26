@@ -234,3 +234,30 @@ test("history filters and group member search/sort travel to the server", async 
   assert.equal(urls[1].searchParams.get("sort"), "date_asc")
   assert.equal(urls[1].searchParams.has("direction"), false)
 })
+
+test("returns are additive: older responses count in full and new amounts stay decimal strings", () => {
+  const legacy = { entries: [row], total: 1, limit: 50, offset: 0 }
+  const before = parseHistory(legacy).entries[0]
+  assert.equal(before.returned_amount, "0.00")
+  assert.equal(before.net_amount, row.amount)
+  assert.equal(before.returns_revision, 0)
+  const returned = {
+    ...row,
+    returned_amount: "0.67",
+    net_amount: "123456789012345.00",
+    returns_revision: 1,
+  }
+  assert.equal(
+    parseHistory({ ...legacy, entries: [returned] }).entries[0].net_amount,
+    "123456789012345.00"
+  )
+  for (const invalid of [
+    { returned_amount: "-1.00" },
+    { net_amount: 70 },
+    { returns_revision: -1 },
+  ]) {
+    assert.throws(() =>
+      parseHistory({ ...legacy, entries: [{ ...returned, ...invalid }] })
+    )
+  }
+})

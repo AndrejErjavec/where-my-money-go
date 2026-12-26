@@ -162,6 +162,7 @@ class TransactionNameTests(unittest.TestCase):
                             self.assertEqual(row.pop("name_revision"), 0)
                             self.assertEqual(row.pop("source"), "imported")
                             self.assertIsNone(row.pop("deleted_at"))
+                            self.assertEqual(row.pop("returns_revision"), 0)
                     self.assertEqual(rows, original)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                 for assignment in ("display_name=''", "name_revision=-1", "name_revision=1.5"):

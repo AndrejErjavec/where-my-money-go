@@ -127,7 +127,7 @@ class LedgerStore:
                 matches = db.execute(
                     """SELECT id,transaction_date FROM transactions WHERE owner_id=? AND account_id=?
                         AND source='imported' AND (
-                        (fingerprint_version=? AND fingerprint=?) OR
+                        (fingerprint_version=? AND fingerprint IN (?,?)) OR
                         (transaction_date IS NULL AND direction=? AND amount_minor=? AND currency=?
                          AND description_key=? AND counterparty_key=? AND normalization_version=?))
                         ORDER BY id""",
@@ -136,6 +136,7 @@ class LedgerStore:
                         account_id,
                         FINGERPRINT_VERSION,
                         row.fingerprint,
+                        row.previous_fingerprint or row.fingerprint,
                         transaction.direction,
                         transaction.amount_minor,
                         transaction.currency,
@@ -185,10 +186,18 @@ class LedgerStore:
             tombstones = {
                 fingerprint: db.execute(
                     """SELECT COUNT(*) FROM deleted_transactions WHERE owner_id=? AND account_id=?
-                    AND fingerprint_version=? AND fingerprint=?""",
-                    (owner_id, account_id, FINGERPRINT_VERSION, fingerprint),
+                    AND fingerprint_version=? AND fingerprint IN (?,?)""",
+                    (
+                        owner_id,
+                        account_id,
+                        FINGERPRINT_VERSION,
+                        fingerprint,
+                        previous or fingerprint,
+                    ),
                 ).fetchone()[0]
-                for fingerprint in {row.fingerprint for row in rows}
+                for fingerprint, previous in {
+                    (row.fingerprint, row.previous_fingerprint) for row in rows
+                }
             }
             if account_created:
                 db.execute(

@@ -5,6 +5,7 @@ import {
   type TransactionAction,
 } from "./transaction-details"
 import { SourceBadge } from "./source-badge"
+import { ReturnNote } from "./return-note"
 import { useCategoryColors } from "@/features/categories/category-colors"
 import { formatDate } from "@/lib/format-date"
 
@@ -127,7 +128,8 @@ export function TransactionRow({
         data-column="amount"
         className="text-right font-semibold tabular-nums"
       >
-        {entry.amount} {entry.currency}
+        {entry.net_amount} {entry.currency}
+        <ReturnNote entry={entry} />
       </TableCell>
       <TableCell data-column="actions" className="text-right">
         <TransactionActions entry={entry} onAction={onAction} />

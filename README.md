@@ -87,6 +87,22 @@ The `ledger_005.sql` migration adds `transactions.source` (existing rows become 
 
 `POST /api/ledger/transactions/preview` takes `{namen, direction, counterparty}` and returns `{count, category, revision}`. `POST /api/ledger/transactions` takes a 32-character hex `id` chosen by the client, `account_id`, `date`, `direction`, a decimal-string `amount`, `namen`, optional `counterparty`, `category_id` and `is_internal_transfer`, plus `context_revision` from the preview when a category is set. It returns the transaction with 201, or 200 for a repeated identical request; a stale preview or reused ID returns 409. `DELETE /api/ledger/transactions/{id}` permanently deletes any transaction: 204, or 404 for an unknown ID (including a repeated request). Upload responses add `imported.skipped_deleted_count`, the rows left out because of tombstones; `reused_count` excludes them. Transaction responses include `source`, and `source` is an optional query parameter on `/transactions`, `/dashboard`, `/review/groups` and group members.
 
+## Returns
+
+When money comes back for a purchase, open **Actions → Returns** on that expense. Either link the **incoming transaction** that carried the money back, or **type an amount** (cash, or a line you have not imported). Partial returns add up; together they can never exceed the purchase.
+
+You can also start from the money that came back: **Actions → Refund for…** on an incoming transaction lists purchases that still have an open amount. It saves the same link, so the result is identical and either side can remove it. A fully used refund leaves the Dashboard list; find it in History.
+
+- The purchase counts as its amount minus the returns. Lists show that reduced amount with a **Partial return** note; sorting by amount uses it too.
+- A fully returned purchase counts nowhere. The Dashboard moves it out of **Matching transactions** into **Fully returned**; History still lists it.
+- A linked incoming transaction counts that much less as income, so the money is not counted twice. One incoming transaction can cover several purchases up to its amount. A typed amount changes only the purchase, so if the money is later imported, remove the typed return and link the transaction instead.
+- The reduction applies to the purchase’s date, not the date the money arrived.
+- Original amounts, categories and transfer markers are unchanged. **Remove** reverses a return. Deleting either transaction removes the returns that involve it.
+
+`GET|POST /api/ledger/transactions/{id}/returns` reads or adds returns (`amount` as a decimal string, `return_transaction_id` or null, `expected_revision`); `DELETE .../returns/{return_id}?expected_revision=N` removes one, and `GET .../return-candidates` (`search`, `limit`, `offset`) lists incoming money still available. From the incoming side, `GET .../refunds` and `GET .../refund-targets` list the linked and the available purchases; saving and removing use the purchase's routes above. A stale revision returns 409. Transaction responses add `returned_amount`, `net_amount` and `returns_revision`; `amount` is unchanged. Dashboard responses add `returned_count` and accept `returned_only=true` to list the fully returned purchases; totals and category counts exclude returned money.
+
+The additive `ledger_007.sql` migration adds `transaction_returns` and `transactions.returns_revision`. Back up the database before first running this version: an older version refuses to open a migrated database.
+
 ## Editing categories
 
 The **Categories** page has a searchable list on the left (color dot, name, transaction count, and *new*/*edited*/*deleting* markers; sort A–Z or by most transactions; press `/` to search, arrow keys to move) and an editor for the selected category on the right. On narrow screens the list and editor take turns. Drafts for every category are kept while you switch between them, and a sticky bar shows the unsaved-change count. The page renames, adds, recolors and deletes categories. One **Save categories** is a single atomic revision with an expected-revision check; a stale save is rejected and your edits stay on screen.
@@ -151,7 +167,7 @@ curl -X POST http://127.0.0.1:8000/api/categorize \
 - Uses `DATUM VALUTE` as the transaction date, accepting `D.M.YYYY` (including padded days/months) or `YYYY-MM-DD`, with calendar validation. `DATUM KNJIŽENJA` is optional, separately preserved booking metadata.
 - Supports EUR with up to two decimal places. `VALUTA` supplies the currency when present; an absent column uses the explicit EUR default, while an empty value or unsupported currency is rejected.
 - Parses decimal-comma amounts (including grouped thousands) and decimal-point amounts using `Decimal`, then converts exactly to signed integer cents within SQLite's 64-bit range. Excess precision is rejected, including trailing digits such as `1,230`. Dot-only `1.234` is treated as a decimal amount and rejected for excess precision, rather than guessed to mean thousands.
-- Derives income/expense from the populated `DOBRO`/`BREME` column, independently of any explicit amount sign. Both the numeric sign and original amount text are preserved.
+- Derives income/expense from the populated `DOBRO`/`BREME` column, except that a [negative `BREME` amount](#negative-breme-amounts) is income with a positive amount. A sign in `DOBRO` is preserved, and the original amount text is always kept.
 - Preserves original `NAMEN` and counterparty text. Counterparty comes from `UDELEŽENEC - NAZIV`, with `recipient` as a fallback; missing counterparties are `None`.
 - Accepts the explicitly observed header variants `RA»UN`, `DATUM KNJIéENJA` and `UDELEéENEC - NAZIV`. This applies only to header lookup; transaction text is never repaired. Alias collisions are rejected.
 - Accepts omitted trailing optional cells as empty, matching bank exports that omit their final separators. Rows must still include cells through the last required column (`RAČUN`, `DATUM VALUTE`, `DOBRO`, `BREME`, `NAMEN`, and `VALUTA` when present). Interior empty cells still require separators; values are never shifted between columns.
@@ -371,6 +387,19 @@ npx playwright test --config playwright.ledger.config.ts
 The separate configuration owns servers on 8006/5176, refuses existing servers, and uses `tests/ledger_browser_server.py`, which creates its own disposable database and injects a synthetic provider. It tests an intentionally failed first classification, persistence, explicit retry, renamed-file idempotency, automatic overlap deduplication, reload and desktop/mobile history. It makes no live AI calls and never uses a configured real database. Vite uses `API_PROXY_TARGET` to point this fixture at its owned backend; the normal development default remains `http://127.0.0.1:8000`. The standard `make check-browser` suite intercepts every ledger request, so it cannot accidentally reach a developer's running backend.
 
 
+## Negative BREME amounts
+
+The bank exports some incoming money as a negative `BREME` amount. Every CSV import reads such a row as **income** with a positive amount; the amount as written is kept with the transaction. A negative `DOBRO` amount is unchanged.
+
+Transactions imported before this rule are changed only when you run the repair yourself. Without `--apply` it only counts them. With `--apply` it first writes a verified backup beside the database:
+
+```sh
+uv run --locked python -m app.negative_breme_repair --database data/category_cache.sqlite3
+uv run --locked python -m app.negative_breme_repair --database data/category_cache.sqlite3 --apply
+```
+
+A category that came from an expense rule stays on that transaction. Transactions with returns recorded against them are skipped; remove the returns and run it again. Importing an overlapping export is safe before and after the repair.
+
 ## Transaction dashboard
 
 Select **Dashboard** in the sidebar to explore the saved ledger. **Last week**, **Last month**, and **Last year** select trailing 7, 30, and 365 calendar days including today in the browser's local time. **All time** removes date bounds. Custom dates use inclusive transaction/value-date bounds; historical transactions without a value date appear only when both bounds are absent.
@@ -379,7 +408,7 @@ The **Matching transactions** toolbar provides **Search transactions** and **Sor
 
 Selecting a Dashboard category or pie slice opens a transactions-only page. URL query parameters (`page=transactions`, `direction`, `category_id` or `untagged=true`, and optional `date_from`/`date_to`) preserve the selected scope across reloads and browser Back/Forward. The list includes only the clicked category and recorded income/expense direction.
 
-Totals exclude transactions explicitly marked as transfers between your own accounts. For other transactions, totals sum absolute amount magnitudes by each transaction's stored income/expense direction, regardless of the original CSV sign. This reports directional volume rather than a signed net balance. The transaction list retains original signed decimal amounts. Summaries cover all transactions in the selected dates/category, independently of list search, sorting and pagination; the list shows 25 matching transactions per page. Changing filters resets pagination; filters survive sidebar navigation and request failures. Superseded responses cannot replace newer filter results. **Refresh dashboard** refreshes the overview and list; **Refresh transactions** retries only the list. Sorting offers newest/oldest transaction date or highest/lowest signed amount, and applies to all matches before pagination. The default remains newest first. Undated transactions sort last for both date orders; amount ties use newest date then descending transaction ID, and date ties use descending transaction ID. Changing search or sort resets to page one and preserves the selected dates/category; search, sorting and pagination refresh only the list without refetching or hiding the overview. The controls remain available during loading, failures and empty results. Overview and list requests have independent loading/error states. Each keeps its last loaded content visible during refresh; failures explicitly label retained content as previous results. Superseded responses cannot replace newer selections. Invalid date edits retain the last loaded content and show validation feedback until the range is valid. List search preserves input focus and avoids collapsing the page above the list.
+Totals exclude transactions explicitly marked as transfers between your own accounts. For other transactions, totals sum absolute amount magnitudes, less any [returns](#returns), by each transaction's stored income/expense direction, regardless of the original CSV sign. This reports directional volume rather than a signed net balance. The transaction list retains original signed decimal amounts. Summaries cover all transactions in the selected dates/category, independently of list search, sorting and pagination; the list shows 25 matching transactions per page. Changing filters resets pagination; filters survive sidebar navigation and request failures. Superseded responses cannot replace newer filter results. **Refresh dashboard** refreshes the overview and list; **Refresh transactions** retries only the list. Sorting offers newest/oldest transaction date or highest/lowest signed amount, and applies to all matches before pagination. The default remains newest first. Undated transactions sort last for both date orders; amount ties use newest date then descending transaction ID, and date ties use descending transaction ID. Changing search or sort resets to page one and preserves the selected dates/category; search, sorting and pagination refresh only the list without refetching or hiding the overview. The controls remain available during loading, failures and empty results. Overview and list requests have independent loading/error states. Each keeps its last loaded content visible during refresh; failures explicitly label retained content as previous results. Superseded responses cannot replace newer selections. Invalid date edits retain the last loaded content and show validation feedback until the range is valid. List search preserves input focus and avoids collapsing the page above the list.
 
 `GET /api/ledger/dashboard` is additive; existing history clients remain compatible. It accepts optional `taxonomy_id`, ISO `date_from`/`date_to`, `search` (maximum 200 characters), `category_id`, `direction` (`income` or `expense`), `untagged` (boolean, default false), `sort` (`date_desc`, `date_asc`, `amount_desc`, `amount_asc`; default `date_desc`), `limit` (1–100, default 25), and `offset` (0–1,000,000, default 0). `category_id` and `untagged=true` are mutually exclusive. The server fixes the owner to `local` and includes all that owner's accounts. The response contains:
 
@@ -392,6 +421,18 @@ Within each API response, the page, count and grouped amounts share one SQLite r
 
 Dashboard verification is included in `make check-backend`, `make check-frontend`, `make check-browser`, and the real-API Playwright command above. All tests use synthetic data and stubbed/mocked providers.
 
+
+## Insights
+
+**Insights** shows how your money changes over time, for the last 3, 6 or 12 months or all time (at most 240 months): average monthly spending, net saved and savings rate; monthly income, expenses and net; per-category monthly spending; one month compared with usual; the ten largest merchants; and the five largest single expenses. Selecting a bar, category or merchant opens the matching transactions. It reads saved data only and never calls the AI API.
+
+- Totals follow the dashboard: transfers between your own accounts are left out and [returns](#returns) are subtracted.
+- A month is **partial** when it has not ended, or when it is the first or last month with data and more than seven days are missing at its start or end. Partial months are charted but left out of averages, net saved, savings rate and comparisons. A month with no saved transactions counts as a gap, not as zero spending.
+- Figures are compared with the previous period only when both periods have the full number of finished months.
+- **What changed** compares a month with the average of up to three finished months before it.
+- Averages round half up to cents.
+- Merchants are grouped by the exact counterparty name, ignoring case and extra spaces. Payments with no counterparty, or only `POS terminal`, are totalled separately instead of ranked.
+- Transactions without a value date cannot be placed in a month; their number is shown.
 
 ## Transfers between your own accounts
 
