@@ -1,5 +1,7 @@
 import type { LedgerTransaction } from "@/lib/ledger-api"
 import { Button } from "@/components/ui/button"
+import { useRef } from "react"
+import { Menu } from "@base-ui/react/menu"
 import { DotsThreeIcon } from "@phosphor-icons/react"
 import { formatDate } from "@/lib/format-date"
 import { SourceBadge } from "./source-badge"
@@ -59,18 +61,42 @@ export function TransactionActions({
   entry: LedgerTransaction
   onAction: (action: TransactionAction) => void
 }) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      aria-haspopup="dialog"
-      aria-label={`Actions for ${entry.display_name ?? entry.namen}`}
-      onClick={(event) =>
-        onAction({ entry, kind: "edit", trigger: event.currentTarget })
-      }
+  const trigger = useRef<HTMLButtonElement>(null)
+  const item = (
+    kind: TransactionAction["kind"],
+    label: string,
+    className = ""
+  ) => (
+    <Menu.Item
+      className={`cursor-default rounded-md px-3 py-2 outline-none data-highlighted:bg-muted ${className}`}
+      onClick={() => onAction({ entry, kind, trigger: trigger.current })}
     >
-      <DotsThreeIcon />
-    </Button>
+      {label}
+    </Menu.Item>
+  )
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        ref={trigger}
+        render={<Button variant="ghost" size="sm" />}
+        aria-label={`Actions for ${entry.display_name ?? entry.namen}`}
+      >
+        <DotsThreeIcon />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner align="end" sideOffset={4} className="z-50">
+          <Menu.Popup className="min-w-44 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-lg outline-none">
+            {item("edit", "Edit")}
+            {(!entry.is_internal_transfer ||
+              entry.returned_amount !== "0.00") &&
+              item(
+                "returns",
+                entry.direction === "expense" ? "Returns" : "Refund for…"
+              )}
+            {item("delete", "Delete", "text-destructive")}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   )
 }

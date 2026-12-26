@@ -127,10 +127,7 @@ for (const viewport of [
     await expect(separate).toHaveCount(0)
 
     await list.getByRole("button", { name: "Actions for Synthetic" }).click()
-    await page
-      .getByRole("dialog", { name: "Edit transaction" })
-      .getByRole("button", { name: "Returns" })
-      .click()
+    await page.getByRole("menuitem", { name: "Returns" }).click()
     const dialog = page.getByRole("dialog", { name: "Returns" })
     await dialog.getByRole("radio", { name: /Synthetic refund/ }).check()
     const amount = dialog.getByLabel("Returned amount (EUR)")
@@ -261,10 +258,7 @@ test("an incoming transaction can be marked as a refund for a purchase", async (
   await page
     .getByRole("button", { name: "Actions for Synthetic refund" })
     .click()
-  await page
-    .getByRole("dialog", { name: "Edit transaction" })
-    .getByRole("button", { name: "Refund for…" })
-    .click()
+  await page.getByRole("menuitem", { name: "Refund for…" }).click()
   const dialog = page.getByRole("dialog", { name: "Refund for a purchase" })
   await dialog.getByRole("radio", { name: /Synthetic shoes/ }).check()
   const amount = dialog.getByLabel("Refunded amount (EUR)")

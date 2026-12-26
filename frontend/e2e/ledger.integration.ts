@@ -107,6 +107,7 @@ test("real ledger import, retry, deduplication and filtered dashboard survive re
       exact: true,
     })
     .click()
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click()
   const renameDialog = page.getByRole("dialog", {
     name: "Edit transaction",
     exact: true,
@@ -150,6 +151,7 @@ test("real ledger import, retry, deduplication and filtered dashboard survive re
   await namedList
     .getByRole("button", { name: "Actions for Weekly groceries", exact: true })
     .click()
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click()
   await expect(
     renameDialog.getByLabel("Transaction name", { exact: true })
   ).toHaveValue("Weekly groceries")
@@ -188,6 +190,7 @@ test("real ledger import, retry, deduplication and filtered dashboard survive re
       exact: true,
     })
     .click()
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click()
   const categoryDialog = page.getByRole("dialog", {
     name: "Edit transaction",
     exact: true,
@@ -211,6 +214,7 @@ test("real ledger import, retry, deduplication and filtered dashboard survive re
       exact: true,
     })
     .click()
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click()
   await selectOption(
     categoryDialog.getByLabel("Category", { exact: true }),
     "Bank fees"

@@ -110,6 +110,12 @@ for (const width of [1280, 390]) {
     })
     await rename.focus()
     await page.keyboard.press("Enter")
+    await expect(page.getByRole("menuitem")).toHaveText([
+      "Edit",
+      "Returns",
+      "Delete",
+    ])
+    await page.keyboard.press("Enter")
     const dialog = page.getByRole("dialog", {
       name: "Edit transaction",
       exact: true,
@@ -155,15 +161,18 @@ for (const width of [1280, 390]) {
       page.getByText("Original: Synthetic bank purpose", { exact: true })
     ).toBeVisible()
     await savedRename.click()
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).click()
     await input.fill("Discard this edit")
     await page.keyboard.press("Escape")
     await expect(dialog).toBeHidden()
     await expect(savedRename).toBeFocused()
     await savedRename.click()
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).click()
     await expect(input).toHaveValue("Weekly groceries")
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
     await expect(dialog).toBeHidden()
     await savedRename.click()
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).click()
     await dialog
       .getByRole("button", { name: "Restore original name", exact: true })
       .click()
@@ -295,6 +304,12 @@ for (const width of [1280, 390]) {
     })
     await actions.focus()
     await page.keyboard.press("Enter")
+    await expect(page.getByRole("menuitem")).toHaveText([
+      "Edit",
+      "Returns",
+      "Delete",
+    ])
+    await page.keyboard.press("Enter")
     const dialog = page.getByRole("dialog", {
       name: "Edit transaction",
       exact: true,
@@ -407,6 +422,7 @@ test("edit popup saves a name and transfer marker in one request", async ({
       exact: true,
     })
     .click()
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click()
   const dialog = page.getByRole("dialog", { name: "Edit transaction" })
   const save = dialog.getByRole("button", { name: "Save changes" })
   const transfer = dialog.getByRole("checkbox", { name: /Internal transfer/ })
@@ -425,4 +441,15 @@ test("edit popup saves a name and transfer marker in one request", async ({
       transfer: { is_internal_transfer: true, expected_revision: 0 },
     },
   ])
+  await page
+    .getByRole("button", {
+      name: "Actions for Synthetic bank purpose",
+      exact: true,
+    })
+    .click()
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click()
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click()
+  await expect(
+    page.getByRole("dialog", { name: "Delete transaction" })
+  ).toBeVisible()
 })
